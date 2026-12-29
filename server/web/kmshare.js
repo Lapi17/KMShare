@@ -1,0 +1,530 @@
+/* KMShare interface: applies the appearance and adds the personalization panel to File Browser.
+   Loaded in <head>, before the application starts, so there is no flash of another theme. */
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const KM = window.KMShare;
+  const FB = window.FileBrowser;
+  let site = KM.look;
+  let siteMode = FB.Theme || "auto";
+
+  // ------------------------------------------------------------ language
+  const HU = {
+    "Personalize": "Testreszabás", "Shares": "Megosztások", "My view": "Saját nézet", "For everyone": "Mindenkinek",
+    "Only in this browser, saved immediately.": "Csak ebben a böngészőben, azonnal mentve.",
+    "Default look for every user and for the shared pages.": "Alapértelmezett megjelenés minden felhasználónak és a megosztott oldalakon.",
+    "Theme": "Téma", "Automatic": "Automatikus", "Light": "Világos", "Dark": "Sötét", "Accent color": "Kiemelőszín",
+    "Custom color": "Egyéni szín", "Background": "Háttér", "Plain": "Egyszínű", "Gradient": "Színátmenet", "Image": "Kép",
+    "Rounding": "Lekerekítés", "Spacing": "Sorköz", "Comfortable": "Kényelmes", "Compact": "Tömör", "Font": "Betűtípus",
+    "System": "Rendszer", "Rounded": "Kerekített", "Serif": "Talpas", "Monospace": "Írógép", "Text size": "Betűméret",
+    "Restore the default look": "Alapértelmezett megjelenés visszaállítása", "Name": "Név", "Logo": "Logó",
+    "Background image": "Háttérkép", "Upload": "Feltöltés", "Remove": "Törlés", "PNG, JPEG, WebP or GIF, at most {} MB": "PNG, JPEG, WebP vagy GIF, legfeljebb {} MB",
+    "Welcome text on the sign-in page": "Üdvözlő szöveg a belépőoldalon", "Custom CSS": "Egyéni CSS", "Save": "Mentés",
+    "Saved.": "Mentve.", "Saving failed: {}": "Nem sikerült menteni: {}", "The image is too large.": "A kép túl nagy.",
+    "Close": "Bezárás", "Built on File Browser (Apache 2.0)": "A File Browserre épül (Apache 2.0)",
+    "The name cannot be empty.": "A név nem lehet üres.", "Upload a background image first.": "Előbb tölts fel egy háttérképet.",
+    "Users": "Felhasználók", "New user": "Új felhasználó", "Edit": "Szerkesztés", "Back": "Vissza", "Create user": "Felhasználó létrehozása",
+    "Delete user": "Felhasználó törlése", "Really delete? Click again.": "Biztosan törlöd? Kattints újra.",
+    "The user's files are kept.": "A felhasználó fájljai megmaradnak.",
+    "Administrator": "Adminisztrátor", "(you)": "(te)", "All folders": "Minden mappa", "Only the selected folders": "Csak a kiválasztott mappák",
+    "Username": "Felhasználónév", "Password": "Jelszó", "New password (empty: unchanged)": "Új jelszó (üresen: nem változik)",
+    "At least {} characters": "Legalább {} karakter", "Generate": "Generálás",
+    "Can do everything and manage the users": "Mindent megtehet, és kezeli a felhasználókat",
+    "Permissions": "Jogosultságok", "Quick choice": "Gyors választás", "Read only": "Csak olvasás", "Uploader": "Feltöltő", "Full access": "Teljes hozzáférés",
+    "Open and download files": "Fájlok megnyitása és letöltése (olvasás)", "Upload, create files and folders": "Feltöltés, mappa és fájl létrehozása",
+    "Edit and overwrite files": "Fájlok szerkesztése és felülírása", "Rename and move": "Átnevezés és áthelyezés", "Delete files and folders": "Fájlok és mappák törlése",
+    "Share with a link": "Megosztás hivatkozással", "Change the own password": "Saját jelszó módosítása",
+    "Without the first permission only the file names are visible.": "Az első jog nélkül csak a fájlnevek látszanak.",
+    "Accessible folders": "Elérhető mappák", "There are no folders yet.": "Még nincsenek mappák.", "Select at least one folder.": "Válassz ki legalább egy mappát.",
+    "This user has custom rules. They are kept until you change the folders.": "Ennek a felhasználónak egyéni szabályai vannak. Megmaradnak, amíg nem módosítod a mappákat.",
+    "Your own password (confirmation)": "A saját jelszavad (megerősítés)", "Enter your own password to confirm.": "A megerősítéshez írd be a saját jelszavadat.",
+    "Your own password is wrong.": "A saját jelszavad hibás.", "Enter a username.": "Írj be egy felhasználónevet.", "This username is already taken.": "Ez a felhasználónév már foglalt.",
+    "The password is too short.": "A jelszó túl rövid.", "No access": "Nincs hozzáférés", "Folder names only": "Csak a nevek látszanak",
+    "Leave without saving the changes?": "Elveted a nem mentett módosításokat?",
+  };
+  const user = () => {
+    try {
+      const part = localStorage.getItem("jwt").split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part), (c) => c.charCodeAt(0)))).user || null;
+    } catch { return null; }
+  };
+  const t = (text, value) => {
+    const lang = root.lang && document.body && document.querySelector("#app > *") ? root.lang : (user()?.locale || navigator.language);
+    return ((/^hu/i.test(lang) && HU[text]) || text).replace("{}", value ?? "");
+  };
+
+  // ------------------------------------------------------------ appearance
+  const KEY = "kmshare.view";
+  const FONTS = {
+    system: 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+    rounded: 'ui-rounded, "SF Pro Rounded", "Nunito", "Quicksand", "Varela Round", "Comfortaa", system-ui, sans-serif',
+    serif: 'ui-serif, "Iowan Old Style", Charter, Georgia, "Times New Roman", serif',
+    mono: 'ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+  };
+  const ALLOWED = {
+    accent: (v) => /^#[0-9a-f]{6}$/i.test(v), mode: (v) => ["auto", "light", "dark"].includes(v),
+    background: (v) => ["plain", "gradient", "image"].includes(v), density: (v) => ["comfortable", "compact"].includes(v),
+    font: (v) => Object.hasOwn(FONTS, v), radius: (v) => Number.isInteger(v) && v >= 0 && v <= 24,
+    fontSize: (v) => Number.isInteger(v) && v >= 13 && v <= 19,
+  };
+  const readMine = () => {
+    const out = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY)) || {};
+      for (const k in ALLOWED) if (k in saved && ALLOWED[k](saved[k])) out[k] = saved[k];
+    } catch { /* damaged or missing: the site's look applies */ }
+    return out;
+  };
+  let mine = readMine();
+  let draft = null; // the administrator's unsaved changes
+
+  const onAccent = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return 299 * (n >> 16) + 587 * ((n >> 8) & 255) + 114 * (n & 255) > 165000 ? "#16181d" : "#ffffff";
+  };
+  const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+  const current = () => (draft ? { ...site, ...draft } : { ...site, mode: siteMode, ...mine });
+  const apply = () => {
+    const v = current();
+    const mode = v.mode === "auto" ? (darkQuery.matches ? "dark" : "light") : v.mode;
+    if (root.className !== mode) root.className = mode; // File Browser keeps the theme in the class
+    const bg = v.background === "image" && !site.wallpaper ? "gradient" : v.background;
+    root.dataset.kmBg = bg;
+    root.dataset.kmDensity = v.density;
+    const set = (k, val) => root.style.setProperty(k, val);
+    set("--km-accent", v.accent);
+    set("--km-on-accent", onAccent(v.accent));
+    set("--km-radius", v.radius + "px");
+    set("--km-font", FONTS[v.font]);
+    set("--km-size", v.fontSize + "px");
+    set("--km-wallpaper", bg === "image" ? `url("/_km/wallpaper?v=${site.rev}")` : "none");
+    set("--km-version", JSON.stringify(`KMShare ${KM.version}`));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", v.accent);
+  };
+  apply();
+  darkQuery.addEventListener("change", apply);
+  window.addEventListener("storage", (e) => { if (e.key === KEY) { mine = readMine(); apply(); } });
+
+  // ------------------------------------------------------------ small helpers
+  const el = (tag, props = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "class") n.className = v;
+      else if (k in n && k !== "list") n[k] = v;
+      else n.setAttribute(k, v);
+    }
+    n.append(...kids.filter((x) => x != null));
+    return n;
+  };
+  const icon = (name) => el("i", { class: "material-icons", ariaHidden: "true" }, name);
+
+  // ------------------------------------------------------------ personalization panel
+  const SWATCHES = ["#4f6ef7", "#2196f3", "#0d9488", "#16a34a", "#d97706", "#e11d48", "#9333ea", "#475569"];
+  let panel = null;
+  let tab = "mine";
+
+  const seg = (label, options, value, pick) => {
+    const row = el("div", { class: "km-seg", role: "group", ariaLabel: label });
+    for (const [id, text] of options) {
+      row.append(el("button", { type: "button", ariaPressed: String(id === value), onclick: (e) => {
+        if (pick(id) === false) return;
+        row.querySelectorAll("button").forEach((b) => (b.ariaPressed = String(b === e.currentTarget)));
+      } }, t(text)));
+    }
+    return field(label, row);
+  };
+  const field = (label, ...kids) => el("div", { class: "km-field" }, el("div", { class: "km-label" }, t(label)), ...kids);
+  const range = (label, min, max, value, pick) => {
+    const out = el("output", {}, value + " px");
+    return field(label, el("div", { class: "km-range" }, el("input", { type: "range", min, max, value, ariaLabel: t(label),
+      oninput: (e) => { out.textContent = e.target.value + " px"; pick(Number(e.target.value)); } }), out));
+  };
+  const colors = (value, pick) => {
+    const row = el("div", { class: "km-colors" });
+    const mark = (c) => row.querySelectorAll("button").forEach((b) => (b.ariaPressed = String(b.dataset.color === c)));
+    for (const c of SWATCHES) {
+      const b = el("button", { type: "button", title: c, ariaLabel: c, onclick: () => { pick(c); mark(c); custom.value = c; } });
+      b.dataset.color = c;
+      b.style.background = c;
+      row.append(b);
+    }
+    const custom = el("input", { type: "color", value, title: t("Custom color"), ariaLabel: t("Custom color"),
+      oninput: (e) => { pick(e.target.value); mark(e.target.value); } });
+    row.append(custom);
+    mark(value);
+    return field("Accent color", row);
+  };
+  // the controls that both tabs share
+  const lookFields = (v, set) => [
+    seg("Theme", [["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]], v.mode, (x) => set("mode", x)),
+    colors(v.accent, (x) => set("accent", x)),
+    seg("Background", [["plain", "Plain"], ["gradient", "Gradient"], ...(site.wallpaper || draft ? [["image", "Image"]] : [])], v.background, (x) => {
+      if (x === "image" && !site.wallpaper) { say(t("Upload a background image first."), true); return false; }
+      return set("background", x);
+    }),
+    range("Rounding", 0, 24, v.radius, (x) => set("radius", x)),
+    range("Text size", 13, 19, v.fontSize, (x) => set("fontSize", x)),
+    seg("Spacing", [["comfortable", "Comfortable"], ["compact", "Compact"]], v.density, (x) => set("density", x)),
+    seg("Font", [["system", "System"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]], v.font, (x) => set("font", x)),
+  ];
+
+  const say = (text, bad) => {
+    const m = panel?.querySelector(".km-msg");
+    if (!m) return;
+    m.textContent = text;
+    m.classList.toggle("km-bad", !!bad);
+  };
+  const send = async (method, path, body) => {
+    const res = await fetch("/_km/" + path, { method, body, headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || res.status);
+    site = data;
+    return data;
+  };
+
+  const image = (label, path, key, mb) => {
+    const input = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onchange: async () => {
+      const f = input.files[0];
+      input.value = "";
+      if (!f) return;
+      if (f.size > mb << 20) return say(t("The image is too large."), true);
+      await change("PUT", f);
+    } });
+    const change = async (method, body) => {
+      try {
+        await send(method, path, body);
+        if (key === "wallpaper") draft.background = site.background;
+        if (key === "logo") document.querySelectorAll("header img, #login img").forEach((i) => (i.src = "/static/img/logo.svg?v=" + site.rev));
+        apply();
+        draw();
+        say(t("Saved."));
+      } catch (e) { say(t("Saving failed: {}", e.message), true); }
+    };
+    return field(label, el("div", { class: "km-row" },
+      el("button", { type: "button", class: "km-btn", onclick: () => input.click() }, t("Upload")),
+      site[key] ? el("button", { type: "button", class: "km-btn km-quiet", onclick: () => change("DELETE") }, t("Remove")) : null, input),
+    el("small", {}, t("PNG, JPEG, WebP or GIF, at most {} MB", mb)));
+  };
+
+  const draw = () => {
+    const body = panel.querySelector(".km-body");
+    body.replaceChildren();
+    panel.querySelectorAll("[data-tab]").forEach((b) => (b.ariaPressed = String(b.dataset.tab === tab)));
+    say("");
+    if (tab === "mine") {
+      const set = (k, v) => { mine[k] = v; localStorage.setItem(KEY, JSON.stringify(mine)); apply(); };
+      body.append(el("p", {}, t("Only in this browser, saved immediately.")), ...lookFields(current(), set),
+        el("button", { type: "button", class: "km-btn km-quiet", onclick: () => { mine = {}; localStorage.removeItem(KEY); apply(); draw(); } }, t("Restore the default look")));
+      return;
+    }
+    const set = (k, v) => { draft[k] = v; draft.dirty = true; apply(); };
+    const text = (tag, key, props) => el(tag, { class: "km-input", value: draft[key], oninput: (e) => { draft[key] = e.target.value; draft.dirty = true; }, ...props });
+    body.append(el("p", {}, t("Default look for every user and for the shared pages.")),
+      field("Name", text("input", "name", { maxLength: 40, ariaLabel: t("Name") })),
+      image("Logo", "logo", "logo", 2), ...lookFields(draft, set), image("Background image", "wallpaper", "wallpaper", 10),
+      field("Welcome text on the sign-in page", text("textarea", "loginText", { maxLength: 300, rows: 2, ariaLabel: t("Welcome text on the sign-in page") })),
+      field("Custom CSS", text("textarea", "customCss", { rows: 5, spellcheck: false, class: "km-input km-code", ariaLabel: t("Custom CSS") })),
+      el("button", { type: "button", class: "km-btn km-main", onclick: save }, t("Save")));
+  };
+
+  const startDraft = async () => {
+    let css = "";
+    try { const r = await fetch("/_km/custom.css", { cache: "no-store" }); if (!r.ok) throw new Error(r.status); css = await r.text(); }
+    catch (e) { say(t("Saving failed: {}", e.message), true); return false; } // never overwrite CSS that could not be read
+    draft = { ...site, customCss: css, name: FB.Name || "KMShare", mode: siteMode, dirty: false };
+    return true;
+  };
+  const save = async () => {
+    draft.name = draft.name.trim();
+    if (!draft.name) return say(t("The name cannot be empty."), true);
+    const { dirty, ...data } = draft;
+    try {
+      await send("PUT", "look", JSON.stringify(data));
+      siteMode = draft.mode;
+      FB.Name = draft.name;
+      draft.dirty = false;
+      let link = document.querySelector('link[href^="/_km/custom.css"]');
+      if (!link) document.head.append((link = el("link", { rel: "stylesheet" })));
+      link.href = "/_km/custom.css?v=" + site.rev;
+      apply();
+      say(t("Saved."));
+    } catch (e) { say(t("Saving failed: {}", e.message), true); }
+  };
+  const leaveDraft = () => {
+    if (draft?.dirty && !confirm(t("Leave without saving the changes?"))) return false;
+    draft = null;
+    apply();
+    return true;
+  };
+
+  let leave = null; // asked before closing; false keeps the panel open
+  const close = () => {
+    if (!panel || (leave && !leave())) return;
+    panel.remove();
+    panel = leave = null;
+    document.removeEventListener("keydown", keys, true);
+  };
+  // File Browser has global shortcuts (Delete, Ctrl+A...): they must not reach the files behind the panel
+  const keys = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    e.stopPropagation();
+  };
+  const shell = (title, tabs, beforeClose) => {
+    leave = beforeClose;
+    panel = el("div", { id: "km-panel", onpointerdown: (e) => { if (e.target === panel) close(); } },
+      el("section", { role: "dialog", ariaModal: "true", ariaLabel: t(title) },
+        el("div", { class: "km-head" }, el("h2", {}, t(title)),
+          el("button", { type: "button", class: "action", ariaLabel: t("Close"), title: t("Close"), onclick: close }, icon("close"))),
+        tabs, el("div", { class: "km-body" }), el("div", { class: "km-msg", role: "status" }),
+        el("div", { class: "km-foot" }, `KMShare ${KM.version} · ` + t("Built on File Browser (Apache 2.0)"))));
+    document.body.append(panel);
+    document.addEventListener("keydown", keys, true);
+    panel.querySelector(".km-head button").focus();
+  };
+  const open = () => {
+    if (panel) return;
+    tab = "mine";
+    const tabs = user()?.perm?.admin ? el("div", { class: "km-seg km-tabs" }, ...[["mine", "My view"], ["site", "For everyone"]].map(([id, text]) => {
+      const b = el("button", { type: "button", onclick: async () => {
+        if (id === tab || (id === "mine" ? !leaveDraft() : !(await startDraft()))) return;
+        if (!panel) { draft = null; return; }
+        tab = id;
+        apply();
+        draw();
+      } }, t(text));
+      b.dataset.tab = id;
+      return b;
+    })) : null;
+    shell("Personalize", tabs, leaveDraft);
+    draw();
+  };
+
+  // ------------------------------------------------------------ users (administrators)
+  // Everything here is stored and enforced by File Browser; this is only a simpler editor for it.
+  const PERMS = [["download", "Open and download files"], ["create", "Upload, create files and folders"], ["modify", "Edit and overwrite files"],
+    ["rename", "Rename and move"], ["delete", "Delete files and folders"], ["share", "Share with a link"]];
+  const PRESETS = [["Read only", ["download"]], ["Uploader", ["download", "create"]], ["Full access", PERMS.map((p) => p[0])]];
+  const fb = async (method, path, body) => {
+    const res = await fetch("/api/" + path, { method, body: body && JSON.stringify(body), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
+    const text = await res.text();
+    if (!res.ok) throw new Error(text.trim() || res.status);
+    try { return JSON.parse(text); } catch { return null; }
+  };
+
+  // Folder access as rules (the last matching one wins): nothing, except the way to the folders and the folders themselves.
+  const quote = (s) => s.replace(/[\\.+*?()|[\]{}^$]/g, "\\$&");
+  const toRules = (folders) => {
+    const way = new Set(["/"]);
+    for (const f of folders) for (let i = f.indexOf("/", 1); i > 0; i = f.indexOf("/", i + 1)) way.add(f.slice(0, i));
+    const rule = (allow, path, raw) => ({ regex: raw !== undefined, allow, path, regexp: { raw: raw ?? "" } });
+    return [rule(false, "/"), rule(true, "", "^(" + [...way].sort().map(quote).join("|") + ")$"), ...folders.map((f) => rule(true, f))];
+  };
+  const minimal = (folders) => [...new Set(folders)].sort().filter((f, _, all) => !all.some((o) => o !== f && f.startsWith(o + "/")));
+  // null: every folder; undefined: hand-made rules that this editor does not understand
+  const fromUser = (u) => {
+    const scope = "/" + (u.scope || "").replace(/^[./]+|\/+$/g, "");
+    const rules = u.rules || [];
+    if (!rules.length) return scope === "/" ? null : [scope];
+    const folders = rules.slice(2).map((r) => r.path);
+    const same = (a, b) => a.length === b.length && a.every((r, i) => !!r.regex === b[i].regex && !!r.allow === b[i].allow &&
+      (r.regex ? r.regexp?.raw === b[i].regexp.raw : r.path === b[i].path));
+    return scope === "/" && folders.length && same(rules, toRules(folders)) ? folders : undefined;
+  };
+
+  const folderPicker = (chosen, changed) => {
+    const chips = el("div", { class: "km-chips" });
+    const tree = el("div", { class: "km-tree" });
+    const covered = (p) => [...chosen].some((c) => p.startsWith(c + "/"));
+    const refresh = () => {
+      chips.replaceChildren(...[...chosen].sort().map((p) => el("button", { type: "button", title: t("Remove"), onclick: () => { chosen.delete(p); refresh(); changed(); } }, p + " ×")));
+      tree.querySelectorAll("input").forEach((i) => { i.disabled = covered(i.value); i.checked = i.disabled || chosen.has(i.value); });
+    };
+    const load = async (path, into) => {
+      const url = path.split("/").map(encodeURIComponent).join("/");
+      const dirs = ((await fb("GET", "resources" + url + "/"))?.items || []).filter((i) => i.isDir).sort((a, b) => a.name.localeCompare(b.name));
+      for (const d of dirs) {
+        const p = path + "/" + d.name;
+        const kids = el("div", { class: "km-kids", hidden: true });
+        let loaded = false;
+        const more = el("button", { type: "button", class: "km-more", ariaExpanded: "false", ariaLabel: d.name, onclick: async () => {
+          kids.hidden = !kids.hidden;
+          more.ariaExpanded = String(!kids.hidden);
+          if (loaded) return;
+          loaded = true;
+          try { await load(p, kids); } catch (e) { loaded = false; say(e.message, true); }
+        } }, icon("chevron_right"));
+        into.append(el("div", { class: "km-dir" }, more, el("label", {}, el("input", { type: "checkbox", value: p, onchange: (e) => {
+          if (e.target.checked) { [...chosen].filter((c) => c.startsWith(p + "/")).forEach((c) => chosen.delete(c)); chosen.add(p); } else chosen.delete(p);
+          refresh();
+          changed();
+        } }), icon("folder"), el("span", {}, d.name))), kids);
+      }
+      if (!dirs.length && !path) into.append(el("small", {}, t("There are no folders yet.")));
+      refresh();
+    };
+    load("", tree).catch((e) => say(e.message, true));
+    refresh();
+    return el("div", {}, chips, tree);
+  };
+
+  const check = (label, checked, onchange, disabled) => el("label", { class: "km-check" }, el("input", { type: "checkbox", checked, disabled: !!disabled, onchange }), el("span", {}, t(label)));
+  let dirtyUser = false;
+  const leaveUser = () => {
+    if (dirtyUser && !confirm(t("Leave without saving the changes?"))) return false;
+    dirtyUser = false;
+    return true;
+  };
+
+  const openUsers = async () => {
+    if (panel) return;
+    shell("Users", null, leaveUser);
+    await listUsers();
+  };
+  const listUsers = async (message) => {
+    dirtyUser = false;
+    const here = panel, body = panel.querySelector(".km-body");
+    try {
+      const [users, settings] = await Promise.all([fb("GET", "users"), fb("GET", "settings")]);
+      if (panel !== here) return;
+      const names = users.map((u) => u.username.toLowerCase());
+      body.replaceChildren(
+        el("button", { type: "button", class: "km-btn km-main", onclick: () => editUser(null, settings, names) }, t("New user")),
+        el("div", { class: "km-users" }, ...users.map((u) => {
+          const folders = u.perm.admin ? null : fromUser(u);
+          const what = u.perm.admin ? t("Administrator") : PRESETS.find(([, p]) => PERMS.every(([k]) => u.perm[k] === p.includes(k)))?.[0];
+          const text = [u.perm.admin ? what : what ? t(what) : PERMS.filter(([k]) => u.perm[k]).map(([, l]) => t(l)).join(", ") || t("Folder names only"),
+            folders === null ? t("All folders") : (folders || [u.scope]).join(", ")].join(" · ");
+          return el("button", { type: "button", class: "km-user", title: t("Edit"), onclick: () => editUser(u, settings, names) },
+            icon(u.perm.admin ? "admin_panel_settings" : "person"),
+            el("span", {}, el("b", {}, u.username + (u.id === user()?.id ? " " + t("(you)") : "")), el("small", {}, text)), icon("chevron_right"));
+        })));
+      say(message || "");
+    } catch (e) { say(e.message, true); }
+  };
+
+  const editUser = (old, settings, names) => {
+    const body = panel.querySelector(".km-body");
+    const self = old?.id === user()?.id;
+    const min = settings.minimumPasswordLength;
+    const perm = { ...(old ? old.perm : { admin: false, execute: false, create: false, rename: false, modify: false, delete: false, share: false, download: true }) };
+    const before = old ? fromUser(old) : null;
+    const chosen = new Set(before || []);
+    let all = !before, foldersTouched = !old, lock = old ? old.lockPassword : false;
+    const touch = () => { dirtyUser = true; say(""); };
+    const name = el("input", { class: "km-input", value: old?.username || "", autocomplete: "off", autocapitalize: "off", maxLength: 60, ariaLabel: t("Username"), oninput: touch });
+    const pass = el("input", { class: "km-input", type: "password", autocomplete: "new-password", ariaLabel: t("Password"), oninput: touch });
+    const mine = el("input", { class: "km-input", type: "password", autocomplete: "current-password", ariaLabel: t("Your own password (confirmation)") });
+    const generate = () => {
+      const abc = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      let out = "";
+      while (out.length < Math.max(min, 14)) { const n = crypto.getRandomValues(new Uint8Array(1))[0]; if (n < 224) out += abc[n % 56]; }
+      pass.type = "text";
+      pass.value = out;
+      touch();
+    };
+    const rights = el("div");
+    const drawRights = () => {
+      rights.replaceChildren();
+      if (perm.admin) return;
+      const list = el("div", { class: "km-checks" });
+      const redraw = () => { touch(); drawRights(); };
+      for (const [k, label] of PERMS) {
+        list.append(check(label, perm[k], (e) => {
+          perm[k] = e.target.checked;
+          if (k === "share" && perm.share) perm.download = true; // sharing needs reading
+          if (k === "download" && !perm.download) perm.share = false;
+          redraw();
+        }));
+      }
+      const where = el("div");
+      const drawWhere = () => {
+        where.replaceChildren(seg("Accessible folders", [["all", "All folders"], ["some", "Only the selected folders"]], all ? "all" : "some",
+          (x) => { all = x === "all"; foldersTouched = true; touch(); drawWhere(); }));
+        if (before === undefined && !foldersTouched) where.append(el("small", {}, t("This user has custom rules. They are kept until you change the folders.")));
+        else if (!all) where.append(folderPicker(chosen, () => { foldersTouched = true; touch(); }));
+      };
+      drawWhere();
+      rights.append(field("Quick choice", el("div", { class: "km-row" }, ...PRESETS.map(([label, on]) => el("button", { type: "button", class: "km-btn", onclick: () => {
+        for (const [k] of PERMS) perm[k] = on.includes(k);
+        redraw();
+      } }, t(label))))),
+      field("Permissions", list, el("small", {}, t("Without the first permission only the file names are visible."))), where);
+    };
+    drawRights();
+
+    const explain = (e) => /current password/i.test(e.message) ? t("Your own password is wrong.") : e.message;
+    const confirmed = () => { if (mine.value) return true; say(t("Enter your own password to confirm."), true); mine.focus(); return false; };
+    const submit = async () => {
+      const username = name.value.trim();
+      if (!username) return say(t("Enter a username."), true);
+      if (username.toLowerCase() !== old?.username.toLowerCase() && names.includes(username.toLowerCase())) return say(t("This username is already taken."), true);
+      if ((!old || pass.value) && pass.value.length < min) return say(t("The password is too short."), true);
+      const folders = minimal(chosen);
+      if (!perm.admin && !all && foldersTouched && !folders.length) return say(t("Select at least one folder."), true);
+      if (!confirmed()) return;
+      if (perm.admin) { for (const [k] of PERMS) perm[k] = true; }
+      const data = old ? { ...old } : { ...settings.defaults, id: 0, rules: [], commands: [] };
+      Object.assign(data, { username, password: pass.value, perm, lockPassword: lock });
+      if (perm.admin && !old?.perm.admin) Object.assign(data, { scope: "/", rules: [] });
+      else if (!perm.admin && foldersTouched) Object.assign(data, { scope: "/", rules: all ? [] : toRules(folders) });
+      save.disabled = true;
+      try {
+        await fb(old ? "PUT" : "POST", old ? "users/" + old.id : "users", { what: "user", which: old ? ["all"] : [], current_password: mine.value, data });
+        await listUsers(t("Saved."));
+      } catch (e) { say(t("Saving failed: {}", explain(e)), true); }
+      save.disabled = false;
+    };
+    const save = el("button", { type: "button", class: "km-btn km-main", onclick: submit }, t(old ? "Save" : "Create user"));
+    let sure = false;
+    const remove = old && old.id !== 1 && !self ? el("button", { type: "button", class: "km-btn km-danger", onclick: async () => {
+      if (!confirmed()) return;
+      if (!sure) { sure = true; remove.textContent = t("Really delete? Click again."); say(t("The user's files are kept.")); return; }
+      try { await fb("DELETE", "users/" + old.id, { current_password: mine.value }); await listUsers(); } catch (e) { say(explain(e), true); }
+    } }, t("Delete user")) : null;
+
+    body.replaceChildren(
+      el("button", { type: "button", class: "km-btn km-quiet km-back", onclick: () => { if (leaveUser()) listUsers(); } }, "← " + t("Back")),
+      field("Username", name),
+      field(old ? "New password (empty: unchanged)" : "Password", el("div", { class: "km-row" }, pass, el("button", { type: "button", class: "km-btn", onclick: generate }, t("Generate"))),
+        el("small", {}, t("At least {} characters", min))),
+      el("div", { class: "km-field km-checks" },
+        check("Can do everything and manage the users", perm.admin, (e) => { perm.admin = e.target.checked; touch(); drawRights(); }, self || old?.id === 1),
+        check("Change the own password", !lock, (e) => { lock = !e.target.checked; touch(); })),
+      rights, field("Your own password (confirmation)", mine), save, ...(remove ? [remove] : []));
+    body.scrollTop = 0;
+    say("");
+  };
+
+  // ------------------------------------------------------------ additions to the application
+  const button = (id, ic, text, action) => el("button", { id, class: "action", type: "button", title: t(text), ariaLabel: t(text), onclick: action },
+    icon(ic), el("span", {}, t(text)));
+  const extend = () => {
+    const nav = document.querySelector("#app nav");
+    const me = nav && nav.querySelector("#logout, .action") && !location.pathname.startsWith("/share/") ? user() : null;
+    let box = document.getElementById("km-nav");
+    if (box && (!me || box.dataset.lang !== root.lang)) { box.remove(); box = null; }
+    if (me && !box) {
+      box = el("div", { id: "km-nav" },
+        me.perm?.share ? button("km-shares", "share", "Shares", () => location.assign("/settings/shares")) : null,
+        me.perm?.admin ? button("km-users", "group", "Users", openUsers) : null,
+        button("km-open", "palette", "Personalize", open));
+      box.dataset.lang = root.lang;
+      nav.insertBefore(box, nav.querySelector(":scope > .credits"));
+    }
+    const title = document.querySelector("#login form h1");
+    if (title && site.loginText && !document.getElementById("km-welcome")) title.after(el("div", { id: "km-welcome" }, site.loginText));
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; extend(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(extend).observe(root, { attributes: true, attributeFilter: ["lang"] });
+    // File Browser's own theme switches (its settings page) must not undo the visitor's choice
+    new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ["class"] });
+    extend();
+  });
+})();
