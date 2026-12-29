@@ -151,9 +151,13 @@ func dropPrivileges(o options) error {
 		return fmt.Errorf("configuration folder: %w", err)
 	}
 	// A folder that Docker has just created belongs to root. Folders with content are never touched.
-	if entries, err := os.ReadDir(o.root); err == nil && len(entries) == 0 {
-		if err := os.Chown(o.root, uid, gid); err != nil {
-			log.Printf("WARNING: cannot change the owner of %s: %v", o.root, err)
+	for _, dir := range []string{o.root, filepath.Join(o.root, defaultFolder)} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 {
+			continue
+		}
+		if err := os.Chown(dir, uid, gid); err != nil {
+			log.Printf("WARNING: cannot change the owner of %s: %v", dir, err)
 		}
 	}
 	if err := syscall.Setgroups([]int{gid}); err != nil {
@@ -169,7 +173,7 @@ func (o options) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(o.bin, args...)
 	cmd.Dir = "/"
 	// Only the necessary variables: a stray FB_* setting cannot weaken the configuration.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/tmp", "TZ=" + os.Getenv("TZ")}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/tmp", "TZ=" + os.Getenv("TZ"), "KMSHARE_GATE=" + gateFile(o.config)}
 	return cmd
 }
 
@@ -257,9 +261,17 @@ func serve(o options) error {
 	if err := firstRun(o); err != nil {
 		return err
 	}
-	checkWritable(o.root)
+	if info, err := os.Stat(filepath.Join(o.root, defaultFolder)); err == nil && info.IsDir() {
+		checkWritable(filepath.Join(o.root, defaultFolder))
+	} else {
+		checkWritable(o.root)
+	}
 	os.Remove(o.socket)
 
+	app, err := newApp(o) // also writes the list of the shared folders, before File Browser starts
+	if err != nil {
+		return err
+	}
 	child := o.command("--database", o.db(), "--root", o.root, "--socket", o.socket, "--socketPerm", "384",
 		"--cacheDir", filepath.Join(o.config, "cache"), "--disableExec=true",
 		"--tokenExpirationTime", env("KMSHARE_SESSION", "12h"))
@@ -270,11 +282,6 @@ func serve(o options) error {
 	exited := make(chan error, 1)
 	go func() { exited <- child.Wait() }()
 
-	app, err := newApp(o)
-	if err != nil {
-		child.Process.Kill()
-		return err
-	}
 	srv := &http.Server{Addr: o.listen, Handler: app, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()

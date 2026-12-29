@@ -187,6 +187,9 @@ html .share canvas, html .share svg { background: #fff; padding: 8px; border-rad
 #km-panel .km-dir label > i { color: var(--km-accent); font-size: 1.3em; }
 #km-panel .km-more { border: 0; background: none; color: var(--textPrimary); padding: 0; cursor: pointer; display: flex; }
 #km-panel .km-more[aria-expanded="true"] i { transform: rotate(90deg); }
+#km-panel .km-tree.km-tall { max-height: 52vh; margin-bottom: .4em; }
+#km-panel .km-dir label > span small { margin: 0; }
+#km-panel .km-off { opacity: .55; }
 #km-panel .km-kids { padding-left: 1.4em; }
 #km-panel [hidden] { display: none !important; }
 #km-panel .km-pv { --pv-s: #fff; --pv-t: #1b1f27; --pv-b: #f6f7f9; --pv-l: rgba(20, 28, 45, .16); height: 17em; display: flex; align-items: center; justify-content: center; padding: 1em; overflow: hidden; border: 1px solid var(--borderPrimary); border-radius: var(--km-small); background: var(--pv-b); color: var(--pv-t); }

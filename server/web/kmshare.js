@@ -28,6 +28,10 @@
     "Own logo for the sign-in page": "Külön logó a belépőoldalra", "Own background image for the sign-in page": "Külön háttérkép a belépőoldalra",
     "Position": "Elhelyezés", "Left": "Bal", "Center": "Közép", "Right": "Jobb", "Box": "Doboz", "Solid": "Tömör", "Glass": "Üveg", "None": "Nincs",
     "As the site": "Mint az oldal", "Same color as the site": "Az oldal színével egyezik", "Preview": "Előnézet", "Sign in": "Belépés",
+    "Drives and folders": "Meghajtók és mappák", "Tick the drives or folders to share. Everything else stays hidden from everybody, including you.": "Pipáld ki a megosztandó meghajtókat vagy mappákat. Minden más rejtve marad mindenki elől, előled is.",
+    "Shared now": "Most megosztva", "Nothing is shared yet.": "Még semmi nincs megosztva.", "{} free": "{} szabad", "read only": "csak olvasható", "no access": "nincs hozzáférés",
+    "No drive is attached to KMShare.": "Nincs meghajtó a KMShare-hez csatolva.", "The access of the users within these is set at Users.": "Hogy ezen belül ki mihez fér hozzá, azt a Felhasználóknál állíthatod be.",
+    "Everything": "Minden", "There are no folders in it.": "Nincs benne mappa.",
     "Users": "Felhasználók", "New user": "Új felhasználó", "Edit": "Szerkesztés", "Back": "Vissza", "Create user": "Felhasználó létrehozása",
     "Delete user": "Felhasználó törlése", "Really delete? Click again.": "Biztosan törlöd? Kattints újra.",
     "The user's files are kept.": "A felhasználó fájljai megmaradnak.",
@@ -379,7 +383,7 @@
     const rule = (allow, path, raw) => ({ regex: raw !== undefined, allow, path, regexp: { raw: raw ?? "" } });
     return [rule(false, "/"), rule(true, "", "^(" + [...way].sort().map(quote).join("|") + ")$"), ...folders.map((f) => rule(true, f))];
   };
-  const minimal = (folders) => [...new Set(folders)].sort().filter((f, _, all) => !all.some((o) => o !== f && f.startsWith(o + "/")));
+  const minimal = (folders) => [...new Set(folders)].sort().filter((f, _, all) => !all.some((o) => o !== f && (o === "/" || f.startsWith(o + "/"))));
   // null: every folder; undefined: hand-made rules that this editor does not understand
   const fromUser = (u) => {
     const scope = "/" + (u.scope || "").replace(/^[./]+|\/+$/g, "");
@@ -391,19 +395,20 @@
     return scope === "/" && folders.length && same(rules, toRules(folders)) ? folders : undefined;
   };
 
-  const folderPicker = (chosen, changed) => {
+  // both pickers show a lazily loaded tree; load(path) gives [{ name, note?, off? }]
+  const folderPicker = (chosen, changed, source, start) => {
+    source ||= async (path) => ((await fb("GET", "resources" + path.split("/").map(encodeURIComponent).join("/") + "/"))?.items || []).filter((i) => i.isDir);
     const chips = el("div", { class: "km-chips" });
     const tree = el("div", { class: "km-tree" });
     const covered = (p) => [...chosen].some((c) => p.startsWith(c + "/"));
     const refresh = () => {
-      chips.replaceChildren(...[...chosen].sort().map((p) => el("button", { type: "button", title: t("Remove"), onclick: () => { chosen.delete(p); refresh(); changed(); } }, p + " ×")));
-      tree.querySelectorAll("input").forEach((i) => { i.disabled = covered(i.value); i.checked = i.disabled || chosen.has(i.value); });
+      chips.replaceChildren(...[...chosen].sort().map((p) => el("button", { type: "button", title: t("Remove"), onclick: () => { chosen.delete(p); refresh(); changed(); } }, (p === "/" ? t("Everything") : p) + " ×")));
+      tree.querySelectorAll("input").forEach((i) => { i.disabled = covered(i.value) || chosen.has("/"); i.checked = i.disabled || chosen.has(i.value); });
     };
-    const load = async (path, into) => {
-      const url = path.split("/").map(encodeURIComponent).join("/");
-      const dirs = ((await fb("GET", "resources" + url + "/"))?.items || []).filter((i) => i.isDir).sort((a, b) => a.name.localeCompare(b.name));
+    const load = async (path, into, given) => {
+      const dirs = given || (await source(path)).sort((a, b) => a.name.localeCompare(b.name));
       for (const d of dirs) {
-        const p = path + "/" + d.name;
+        const p = d.path || (path === "/" ? "" : path) + "/" + d.name;
         const kids = el("div", { class: "km-kids", hidden: true });
         let loaded = false;
         const more = el("button", { type: "button", class: "km-more", ariaExpanded: "false", ariaLabel: d.name, onclick: async () => {
@@ -417,12 +422,13 @@
           if (e.target.checked) { [...chosen].filter((c) => c.startsWith(p + "/")).forEach((c) => chosen.delete(c)); chosen.add(p); } else chosen.delete(p);
           refresh();
           changed();
-        } }), icon("folder"), el("span", {}, d.name))), kids);
+        } }), icon(d.icon || "folder"), el("span", {}, d.name, d.note ? el("small", {}, d.note) : null))), kids);
+        if (d.off) into.lastChild.previousSibling.classList.add("km-off");
       }
-      if (!dirs.length && !path) into.append(el("small", {}, t("There are no folders yet.")));
+      if (!dirs.length) into.append(el("small", {}, t(path ? "There are no folders in it." : "There are no folders yet.")));
       refresh();
     };
-    load("", tree).catch((e) => say(e.message, true));
+    load("", tree, start).catch((e) => say(e.message, true));
     refresh();
     return el("div", {}, chips, tree);
   };
@@ -433,6 +439,41 @@
     if (dirtyUser && !confirm(t("Leave without saving the changes?"))) return false;
     dirtyUser = false;
     return true;
+  };
+
+  const openDrives = async () => {
+    if (panel) return;
+    shell("Drives and folders", null, leaveUser);
+    const here = panel, body = panel.querySelector(".km-body");
+    const km = async (method, path, data) => {
+      const res = await fetch("/_km/" + path, { method, body: data && JSON.stringify(data), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
+      if (res.status === 401) location.assign("/login");
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(out.error || res.status);
+      return out;
+    };
+    const size = (n) => { let u = 0; while (n >= 1024 && u < 4) { n /= 1024; u++; } return n.toFixed(n < 10 && u ? 1 : 0) + " " + ["B", "KB", "MB", "GB", "TB"][u]; };
+    const rights = (d) => (!d.read ? t("no access") : !d.write ? t("read only") : "");
+    try {
+      const { paths, drives } = await km("GET", "drives");
+      if (panel !== here) return;
+      const chosen = new Set(paths);
+      const start = drives.map((d) => ({ name: d.path === "/" ? t("Everything") : d.path, path: d.path, icon: "storage", off: !d.read,
+        note: [t("{} free", size(d.free)) + " / " + size(d.total), rights(d)].filter(Boolean).join(" · ") }));
+      const source = async (path) => (await km("GET", "folders?path=" + encodeURIComponent(path || "/"))).map((f) => ({ name: f.name, note: rights(f), off: !f.read }));
+      const none = el("small", { hidden: chosen.size > 0 }, t("Nothing is shared yet."));
+      const picker = folderPicker(chosen, () => { dirtyUser = true; none.hidden = chosen.size > 0; say(""); }, source, start);
+      const save = el("button", { type: "button", class: "km-btn km-main", onclick: async () => {
+        save.disabled = true;
+        try { await km("PUT", "drives", { paths: minimal(chosen) }); dirtyUser = false; close(); location.assign("/files/"); }
+        catch (e) { say(t("Saving failed: {}", e.message), true); }
+        save.disabled = false;
+      } }, t("Save"));
+      body.replaceChildren(el("p", {}, t("Tick the drives or folders to share. Everything else stays hidden from everybody, including you.")),
+        ...(drives.length ? [] : [el("p", {}, t("No drive is attached to KMShare."))]),
+        field("Shared now", none, picker, el("small", {}, t("The access of the users within these is set at Users."))), save);
+      picker.querySelector(".km-tree").classList.add("km-tall");
+    } catch (e) { say(e.message, true); }
   };
 
   const openUsers = async () => {
@@ -567,6 +608,7 @@
     if (me && !box) {
       box = el("div", { id: "km-nav" },
         me.perm?.share ? button("km-shares", "share", "Shares", () => location.assign("/settings/shares")) : null,
+        me.perm?.admin ? button("km-drives", "storage", "Drives and folders", openDrives) : null,
         me.perm?.admin ? button("km-users", "group", "Users", openUsers) : null,
         button("km-open", "palette", "Personalize", open));
       box.dataset.lang = root.lang;

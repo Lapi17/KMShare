@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +25,7 @@ const page = `<html><head><meta content="File Browser" /></head><body></body></h
 func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 	t.Helper()
 	dir := t.TempDir()
-	o := options{config: dir, socket: filepath.Join(dir, "s")}
+	o := options{config: dir, root: t.TempDir(), socket: filepath.Join(dir, "s")}
 	settings := map[string]json.RawMessage{"signup": json.RawMessage(`false`), "future": json.RawMessage(`{"a":1}`),
 		"branding": json.RawMessage(`{"name":"X","theme":"","color":"","disableExternal":true}`)}
 	mux := http.NewServeMux()
@@ -303,5 +305,64 @@ func TestLimitAddr(t *testing.T) {
 		if got := limitAddr(in); got != want {
 			t.Error(in, got)
 		}
+	}
+}
+
+func TestPrivatePaths(t *testing.T) {
+	list := parseMounts(`1 0 0:50 / / ro - overlay overlay ro
+2 1 8:17 /Dev/KM\040Share/config /config rw - ext4 /dev/sdb1 rw
+3 1 8:2 /mnt /srv/mnt rw - ext4 /dev/sda2 rw
+4 3 8:17 / /srv/mnt/1tb rw - ext4 /dev/sdb1 rw
+5 3 8:33 / /srv/mnt/3tb rw - ext4 /dev/sdc1 rw
+6 1 8:17 /Dev /srv/Dev rw - ext4 /dev/sdb1 rw
+`)
+	got := privatePaths(list, "/srv", "/config")
+	if want := []string{"/Dev/KM Share/config", "/mnt/1tb/Dev/KM Share/config"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestDrives(t *testing.T) {
+	root, config := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "KMShare/a/b"), 0o755)
+	os.MkdirAll(filepath.Join(root, "mnt/x"), 0o755)
+	os.Symlink("/etc", filepath.Join(root, "mnt/etc"))
+	s, err := openGate(root, config)
+	if err != nil || s.cur.All || !slices.Equal(s.cur.Paths, []string{"/KMShare"}) {
+		t.Fatal(err, s.cur)
+	}
+	for _, bad := range []string{"/", "mnt", "/mnt/../etc", "/mnt/etc", "/mnt/missing", "/mnt/", ""} {
+		if s.choose([]string{bad}) == nil {
+			t.Errorf("accepted: %q", bad)
+		}
+		if _, err := s.folders(bad); err == nil && bad != "/" {
+			t.Errorf("listed: %q", bad)
+		}
+	}
+	if err := s.choose([]string{"/mnt/x", "/KMShare/a/b", "/KMShare/a"}); err != nil || !slices.Equal(s.cur.Paths, []string{"/KMShare/a", "/mnt/x"}) {
+		t.Error(err, s.cur)
+	}
+	os.Remove(filepath.Join(root, "mnt/x")) // an unplugged drive keeps its place
+	if err := s.choose([]string{"/mnt/x"}); err != nil {
+		t.Error(err)
+	}
+	s.cur.Private = []string{"/KMShare/a"}
+	if s.choose([]string{"/KMShare/a/b"}) == nil {
+		t.Error("the private folder can be chosen")
+	}
+	if list, err := s.folders("/KMShare"); err != nil || len(list) != 0 {
+		t.Error(list, err)
+	}
+	if again, err := openGate(root, config); err != nil || !slices.Equal(again.cur.Paths, []string{"/mnt/x"}) {
+		t.Error("not kept", err)
+	}
+	srv, _ := startApp(t)
+	for _, p := range []string{"/_km/drives", "/_km/folders?path=/"} {
+		if c, _, _ := do(t, "GET", srv.URL+p, "", "X-Auth", "user"); c != 403 {
+			t.Error(p, c)
+		}
+	}
+	if c, _, _ := do(t, "PUT", srv.URL+"/_km/drives", `{"paths":[]}`, "X-Auth", "user"); c != 403 {
+		t.Error(c)
 	}
 }

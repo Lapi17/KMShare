@@ -8066,7 +8066,7 @@ index 285bbec..7d04697 100644
  gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
  gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c h1:Hei/4ADfdWqJk1ZMxUNpqntNwaWcugrBjAiHlqqRiVk=
 diff --git a/http/data.go b/http/data.go
-index 57efa12..2e68d06 100644
+index 57efa12..8c9106b 100644
 --- a/http/data.go
 +++ b/http/data.go
 @@ -1,10 +1,14 @@
@@ -8084,14 +8084,23 @@ index 57efa12..2e68d06 100644
  
  	"github.com/tomasen/realip"
  
-@@ -47,7 +51,47 @@ func (d *data) Check(path string) bool {
+@@ -31,6 +35,8 @@ type data struct {
+ 	// original scope — are still matched against the real path instead of the
+ 	// rebased one. Empty for regular requests.
+ 	checkerPrefix string
++
++	gate *gate // KMShare
+ }
+ 
+ // Check implements rules.Checker.
+@@ -47,6 +53,50 @@ func (d *data) Check(path string) bool {
  // it must not stop a user from operating on a tree that contains one.
  func (d *data) CheckRules(path string) bool {
  	path = d.rulePath(path)
 +	if !d.matchRules(path) {
 +		return false
 +	}
-+	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
++	if d.gate == nil && len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
 +		return true
 +	}
 +
@@ -8127,24 +8136,143 @@ index 57efa12..2e68d06 100644
 +		rest = gopath.Join(gopath.Base(p), rest)
 +	}
 +}
- 
++
 +func (d *data) matchRules(path string) bool {
++	if d.gate != nil && !d.gate.allows(d.rootPath(path)) {
++		return false
++	}
+ 
  	allow := true
  	for _, rule := range d.settings.Rules {
- 		if rule.Matches(path, d.server.CaseInsensitiveFs) {
-diff --git a/http/kmshare_test.go b/http/kmshare_test.go
+@@ -101,6 +151,7 @@ func handle(fn handleFunc, prefix string, store *storage.Storage, server *settin
+ 			store:    store,
+ 			settings: settings,
+ 			server:   server,
++			gate:     loadGate(),
+ 		})
+ 
+ 		if status >= 400 || err != nil {
+diff --git a/http/kmshare.go b/http/kmshare.go
 new file mode 100644
-index 0000000..2a6c8ea
+index 0000000..5d21272
 --- /dev/null
-+++ b/http/kmshare_test.go
-@@ -0,0 +1,33 @@
++++ b/http/kmshare.go
+@@ -0,0 +1,97 @@
 +package fbhttp
 +
 +import (
++	"encoding/json"
++	"log"
++	"os"
++	gopath "path"
++	"strings"
++)
++
++// gate is the administrator's choice of the drives and folders that KMShare serves at all. It applies to
++// everybody, before the rules, and to the share links. The paths are relative to the server root.
++type gate struct {
++	All     bool     `json:"all"`
++	Paths   []string `json:"paths"`
++	Private []string `json:"private"` // never served, even inside the chosen folders
++}
++
++// loadGate returns nil if KMShare does not use the feature. A damaged file closes everything.
++func loadGate() *gate {
++	name := os.Getenv("KMSHARE_GATE")
++	if name == "" {
++		return nil
++	}
++	g := &gate{}
++	data, err := os.ReadFile(name)
++	if err == nil {
++		err = json.Unmarshal(data, g)
++	}
++	if err != nil {
++		log.Printf("ERROR: the shared folders cannot be read, nothing is served: %v", err)
++		return &gate{}
++	}
++	return g
++}
++
++func under(path, dir string) bool {
++	return path == dir || dir == "/" || strings.HasPrefix(path, dir+"/")
++}
++
++// inside reports whether path is one of the chosen folders or is in one of them.
++func (g *gate) inside(path string) bool {
++	for _, p := range g.Private {
++		if under(path, p) {
++			return false
++		}
++	}
++	if g.All {
++		return true
++	}
++	for _, p := range g.Paths {
++		if under(path, p) {
++			return true
++		}
++	}
++	return false
++}
++
++// allows also lets the folders through that lead to a chosen one; their other content stays hidden.
++func (g *gate) allows(path string) bool {
++	if g.inside(path) {
++		return true
++	}
++	return g.leads(path, g.Paths)
++}
++
++func (g *gate) leads(path string, to []string) bool {
++	for _, p := range to {
++		if p != path && under(p, path) {
++			return true
++		}
++	}
++	return path == "/"
++}
++
++// fixed reports whether the folder must stay where it is: the chosen folders, the private ones and the way to them.
++func (g *gate) fixed(path string) bool {
++	if g.leads(path, g.Paths) || g.leads(path, g.Private) {
++		return true
++	}
++	for _, p := range g.Paths {
++		if p == path {
++			return true
++		}
++	}
++	return false
++}
++
++// rootPath turns a path of the user into a path from the server root.
++func (d *data) rootPath(path string) string {
++	return gopath.Join("/", slashClean(d.user.Scope), path)
++}
++
++// Unreachable tells the search that nothing below path can be visible, so the walk can skip it.
++func (d *data) Unreachable(path string) bool {
++	return d.gate != nil && !d.gate.allows(d.rootPath(d.rulePath(path)))
++}
+diff --git a/http/kmshare_test.go b/http/kmshare_test.go
+new file mode 100644
+index 0000000..6c75f1d
+--- /dev/null
++++ b/http/kmshare_test.go
+@@ -0,0 +1,91 @@
++package fbhttp
++
++import (
++	"errors"
 +	"os"
 +	"path/filepath"
 +	"testing"
 +
++	"github.com/spf13/afero"
++
++	fberrors "github.com/filebrowser/filebrowser/v2/errors"
++	"github.com/filebrowser/filebrowser/v2/files"
 +	"github.com/filebrowser/filebrowser/v2/rules"
 +	"github.com/filebrowser/filebrowser/v2/settings"
 +	"github.com/filebrowser/filebrowser/v2/users"
@@ -8171,6 +8299,59 @@ index 0000000..2a6c8ea
 +		}
 +	}
 +}
++
++func TestGate(t *testing.T) {
++	root := t.TempDir()
++	for _, d := range []string{"mnt/a/films/x", "mnt/a/private", "mnt/b", "mnt/a/films/conf"} {
++		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for link, target := range map[string]string{"mnt/a/films/link": "../private", "mnt/a/films/x/broken": "nowhere"} {
++		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	newData := func(scope string, r ...rules.Rule) *data {
++		return &data{settings: &settings.Settings{}, server: &settings.Server{Root: root},
++			user: &users.User{Scope: scope, Rules: r, Fs: files.NewFs(afero.NewOsFs(), filepath.Join(root, scope), false)},
++			gate: &gate{Paths: []string{"/mnt/a/films"}, Private: []string{"/mnt/a/films/conf"}}}
++	}
++	d := newData("/")
++	for path, want := range map[string]bool{"/": true, "/mnt": true, "/mnt/a": true, "/mnt/a/films": true, "/mnt/a/films/x/new": true, "/mnt/b": false,
++		"/mnt/a/private": false, "/mnt/a/filmsX": false, "/mnt/new": false, "/mnt/a/films/link": false, "/mnt/a/films/link/y": false,
++		"/mnt/a/films/conf": false, "/mnt/a/films/conf/x": false} {
++		if got := d.CheckRules(path); got != want {
++			t.Errorf("%s: %v", path, got)
++		}
++	}
++	if s := newData("/mnt/a"); !s.CheckRules("/films/x") || s.CheckRules("/private") {
++		t.Error("scope")
++	}
++	// a rule of a user cannot open what is not shared
++	if u := newData("/", rules.Rule{Allow: true, Path: "/mnt/b"}); u.CheckRules("/mnt/b") {
++		t.Error("rule")
++	}
++	if !d.Unreachable("/mnt/b") || d.Unreachable("/mnt/a") {
++		t.Error("search")
++	}
++	for path, want := range map[string]bool{"/mnt/a": false, "/mnt/a/films": false, "/mnt/a/films/x": true} {
++		err := checkDescendants(d, path, "", "delete")
++		if errors.Is(err, fberrors.ErrPermissionDenied) == want {
++			t.Errorf("delete %s: %v", path, err)
++		}
++	}
++	if err := checkDescendants(newData("/", rules.Rule{Allow: true, Path: "/mnt"}), "/mnt/a/films/x", "", "delete"); err != nil {
++		t.Error("a broken link blocks the deletion:", err)
++	}
++	if err := checkDescendants(d, "/mnt/a/films", "/mnt/a/films/y", "copy"); err == nil {
++		t.Error("the private folder can be copied")
++	}
++	t.Setenv("KMSHARE_GATE", filepath.Join(root, "missing"))
++	if g := loadGate(); g == nil || g.allows("/mnt") || g.inside("/") {
++		t.Error("a missing file has to close everything")
++	}
++}
 diff --git a/http/raw.go b/http/raw.go
 index 6824c2e..b92abb9 100644
 --- a/http/raw.go
@@ -8188,9 +8369,18 @@ index 6824c2e..b92abb9 100644
  
  	if path != commonPath {
 diff --git a/http/resource.go b/http/resource.go
-index d1f7def..581e7ab 100644
+index d1f7def..035644c 100644
 --- a/http/resource.go
 +++ b/http/resource.go
+@@ -103,7 +103,7 @@ func resourceDeleteHandler(fileCache FileCache) handleFunc {
+ 			return errToStatus(err), err
+ 		}
+ 
+-		if err = checkDescendants(d, r.URL.Path, ""); err != nil {
++		if err = checkDescendants(d, r.URL.Path, "", "delete"); err != nil {
+ 			return errToStatus(err), err
+ 		}
+ 
 @@ -157,6 +157,11 @@ func resourcePostHandler(fileCache FileCache) handleFunc {
  				return http.StatusConflict, nil
  			}
@@ -8203,3 +8393,61 @@ index d1f7def..581e7ab 100644
  			// Permission for overwriting the file
  			if !d.user.Perm.Modify {
  				return http.StatusForbidden, nil
+@@ -263,7 +268,7 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
+ 			}
+ 		}
+ 
+-		if err = checkDescendants(d, src, dst); err != nil {
++		if err = checkDescendants(d, src, dst, action); err != nil {
+ 			return errToStatus(err), err
+ 		}
+ 
+@@ -280,17 +285,29 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
+ // handlers only authorize the root of the operation, but copy, rename and
+ // delete then recurse through the whole subtree, so a rule denying a descendant
+ // of an allowed directory would be bypassed by operating on the parent instead.
+-func checkDescendants(d *data, src, dst string) error {
+-	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
++func checkDescendants(d *data, src, dst, action string) error {
++	// KMShare: the chosen folders and the way to them can only be changed by the choice of the administrator
++	if d.gate != nil {
++		if d.gate.fixed(d.rootPath(slashClean(src))) && action != "copy" {
++			return fberrors.ErrPermissionDenied
++		}
++	}
++	noRules := len(d.settings.Rules) == 0 && len(d.user.Rules) == 0
++	if noRules && (d.gate == nil || action != "copy") {
+ 		return nil
+ 	}
+ 
+-	return afero.Walk(d.user.Fs, src, func(fPath string, _ os.FileInfo, err error) error {
++	return afero.Walk(d.user.Fs, src, func(fPath string, info os.FileInfo, err error) error {
+ 		if err != nil {
+ 			return err
+ 		}
+ 
+-		if !d.CheckRules(fPath) {
++		if action != "copy" && info.Mode()&os.ModeSymlink != 0 {
++			// KMShare: the link itself is removed or moved, never its target, so a broken one is no obstacle
++			if !d.matchRules(d.rulePath(fPath)) {
++				return fberrors.ErrPermissionDenied
++			}
++		} else if !d.CheckRules(fPath) {
+ 			return fberrors.ErrPermissionDenied
+ 		}
+ 
+diff --git a/search/search.go b/search/search.go
+index c58cc22..80552fa 100644
+--- a/search/search.go
++++ b/search/search.go
+@@ -40,6 +40,10 @@ func Search(ctx context.Context,
+ 		}
+ 
+ 		if !checker.Check(fPath) {
++			// KMShare: do not walk whole drives that are not shared
++			if u, ok := checker.(interface{ Unreachable(string) bool }); ok && f != nil && f.IsDir() && u.Unreachable(fPath) {
++				return filepath.SkipDir
++			}
+ 			return nil
+ 		}
+ 

@@ -59,7 +59,7 @@ with sync_playwright() as p:
     shot("1-login")
     login(page, "admin", PW)
     page.wait_for_selector("#km-open")
-    ok("sidebar buttons", page.locator("#km-nav button").count() == 3)
+    ok("sidebar buttons", page.locator("#km-nav button").count() == 4)
     shot("2-files")
 
     # folder and upload as the first administrator, through the interface

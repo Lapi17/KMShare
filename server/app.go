@@ -41,6 +41,7 @@ type app struct {
 	backend *http.Client
 	limit   *limiter
 	ended   *endedSessions
+	gate    *gateStore
 	mux     *http.ServeMux
 }
 
@@ -53,11 +54,15 @@ func newApp(o options) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	gate, err := openGate(o.root, o.config)
+	if err != nil {
+		return nil, err
+	}
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", o.socket)
 	}
 	tr := &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, DisableCompression: true}
-	a := &app{o: o, look: store, limit: newLimiter(tryWindow), ended: ended, mux: http.NewServeMux(),
+	a := &app{o: o, look: store, limit: newLimiter(tryWindow), ended: ended, gate: gate, mux: http.NewServeMux(),
 		backend: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
 	a.proxy = &httputil.ReverseProxy{
 		Transport:     tr,
@@ -88,6 +93,9 @@ func newApp(o options) (*app, error) {
 	})
 	// the syntax highlighting of the editor (File Browser would load it from a public CDN)
 	a.mux.Handle("GET /_km/ace/", http.StripPrefix("/_km/ace/", http.FileServerFS(filesOnly{os.DirFS(o.ace)})))
+	a.mux.HandleFunc("GET /_km/drives", a.admin(a.getDrives))
+	a.mux.HandleFunc("PUT /_km/drives", a.admin(a.putDrives))
+	a.mux.HandleFunc("GET /_km/folders", a.admin(a.getFolders))
 	a.mux.HandleFunc("PUT /_km/look", a.admin(a.putLook))
 	for _, kind := range imageKinds {
 		a.mux.HandleFunc("GET /_km/"+kind, func(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +128,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// so everything that is not ours bypasses the redirects of ServeMux.
 	p := r.URL.Path
 	if p != "/api/login" && !strings.HasPrefix(p, "/api/public/") && a.ended.refuses(r) {
-		if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/_km/") && r.Method != http.MethodGet {
+		if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/_km/") && r.Header.Get("X-Auth") != "" {
 			http.Error(w, "The password has changed, sign in again", http.StatusUnauthorized)
 			return
 		}

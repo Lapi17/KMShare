@@ -41,7 +41,7 @@ LABEL org.opencontainers.image.title="KMShare" \
       org.opencontainers.image.source="https://github.com/Lapi17/KMShare" \
       org.opencontainers.image.licenses="Apache-2.0"
 EXPOSE 8080
-VOLUME ["/srv", "/config"]
+VOLUME ["/config"]
 HEALTHCHECK --start-period=10s --interval=30s --timeout=5s CMD ["kmshare", "health"]
 # Starts as root only to give /config to PUID:PGID, then continues as that user for good (server/main.go: dropPrivileges).
 # "docker run --user" works as well.
