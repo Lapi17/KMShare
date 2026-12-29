@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -45,6 +47,11 @@ func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 	mux.HandleFunc("/api/public/share/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Share-Password") != "good" {
 			w.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+	mux.HandleFunc("/api/users/", func(w http.ResponseWriter, r *http.Request) {
+		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "refuse") {
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
 	mux.HandleFunc("POST /api/resources/", func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +120,7 @@ func TestOnlyPagesAreModified(t *testing.T) {
 
 func TestLook(t *testing.T) {
 	s, settings := startApp(t)
-	good := `{"accent":"#112233","background":"plain","radius":4,"density":"compact","font":"mono","fontSize":14,
+	good := `{"accent":"#112233","background":"plain","radius":4,"density":"compact","font":"mono","fontSize":14,"loginLogoSize":64,"loginLayout":"left","loginCard":"glass","loginMode":"dark","loginBackground":"plain",
 		"loginText":"</script><b>","customCss":"a{}","name":"Home","mode":"dark","logo":"../../etc/passwd"}`
 	for _, token := range []string{"", "user"} {
 		if code, _, _ := do(t, "PUT", s.URL+"/_km/look", good, "X-Auth", token); code != 401 && code != 403 {
@@ -124,7 +131,8 @@ func TestLook(t *testing.T) {
 		t.Fatal(code, b)
 	}
 	for _, bad := range []string{strings.Replace(good, "#112233", "red;}", 1), strings.Replace(good, "plain", "image", 1),
-		strings.Replace(good, `"dark"`, `"x"`, 1), strings.Replace(good, "Home", " ", 1), `{`} {
+		strings.Replace(good, `"mode":"dark"`, `"mode":"x"`, 1), strings.Replace(good, `"loginMode":"dark"`, `"loginMode":"x"`, 1),
+		strings.Replace(good, `"loginBackground":"plain"`, `"loginBackground":"image"`, 1), strings.Replace(good, `"left"`, `"up"`, 1), strings.Replace(good, "Home", " ", 1), `{`} {
 		if code, _, _ := do(t, "PUT", s.URL+"/_km/look", bad, "X-Auth", "admin"); code != 400 {
 			t.Errorf("accepted: %s", bad)
 		}
@@ -169,6 +177,17 @@ func TestImages(t *testing.T) {
 	do(t, "PUT", s.URL+"/_km/wallpaper", b.String(), "X-Auth", "admin")
 	if code, m, _ := do(t, "DELETE", s.URL+"/_km/wallpaper", "", "X-Auth", "admin"); code != 200 || !strings.Contains(m, `"gradient"`) {
 		t.Error(code, m)
+	}
+	do(t, "PUT", s.URL+"/_km/login-wallpaper", b.String(), "X-Auth", "admin")
+	if code, m, _ := do(t, "PUT", s.URL+"/_km/login-logo", b.String(), "X-Auth", "admin"); code != 200 ||
+		!strings.Contains(m, `"loginBackground":"image"`) || !strings.Contains(m, `"loginLogo":"login-logo.png"`) {
+		t.Error(code, m)
+	}
+	if _, got, h := do(t, "GET", s.URL+"/_km/login-logo", ""); got != b.String() || h.Get("Content-Type") != "image/png" {
+		t.Error(h)
+	}
+	if _, m, _ := do(t, "DELETE", s.URL+"/_km/login-wallpaper", "", "X-Auth", "admin"); !strings.Contains(m, `"loginBackground":"site"`) {
+		t.Error(m)
 	}
 	do(t, "DELETE", s.URL+"/_km/logo", "", "X-Auth", "admin")
 	if _, got, _ := do(t, "GET", s.URL+"/static/img/logo.svg", ""); !strings.HasPrefix(got, "<svg") {
@@ -232,6 +251,57 @@ func TestHarden(t *testing.T) {
 	for name, want := range map[string]int{"small.srt": 200, "big.srt": 422, "x.html": 422} {
 		if c, _, _ := do(t, "GET", s.URL+"/api/subtitle/"+name, ""); c != want {
 			t.Error(name, c)
+		}
+	}
+}
+
+func TestPasswordChangeEndsSessions(t *testing.T) {
+	s, _ := startApp(t)
+	tok := func(id int, issued time.Time) string {
+		c := fmt.Sprintf(`{"user":{"id":%d},"iat":%d}`, id, issued.Unix())
+		return "e30." + base64.RawURLEncoding.EncodeToString([]byte(c)) + ".x"
+	}
+	old, fresh := tok(2, time.Now().Add(-time.Minute)), tok(2, time.Now().Add(time.Second))
+	get := func(token string) int {
+		c, _, _ := do(t, "GET", s.URL+"/api/users/2", "", "X-Auth", token)
+		return c
+	}
+	for body, want := range map[string]int{`{"data":{"id":2,"password":""}}`: 200, `{"data":{"id":2,"password":"refuse"}}`: 200} {
+		do(t, "PUT", s.URL+"/api/users/2", body, "X-Auth", old)
+		if c := get(old); c != want {
+			t.Error(body, c)
+		}
+	}
+	do(t, "PUT", s.URL+"/api/users/2", `{"data":{"id":2,"password":"new"}}`, "X-Auth", old)
+	if get(old) != 401 || get(fresh) != 200 || get(tok(3, time.Now().Add(-time.Minute))) != 200 {
+		t.Error("the wrong sessions have ended")
+	}
+	if c, _, _ := do(t, "GET", s.URL+"/api/users/2", "", "Cookie", "auth="+old); c != 401 {
+		t.Error("cookie", c)
+	}
+	if get("a.!.b") != 401 {
+		t.Error("damaged token")
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	s, _ := startApp(t)
+	_, body, h := do(t, "GET", s.URL+"/", "")
+	csp := h.Get("Content-Security-Policy")
+	_, nonce, _ := strings.Cut(csp, "'nonce-")
+	nonce, _, _ = strings.Cut(nonce, "'")
+	if len(nonce) < 20 || !strings.Contains(body, `<script nonce="`+nonce+`">window.KMShare=`) {
+		t.Error(csp, body)
+	}
+	if _, _, h2 := do(t, "GET", s.URL+"/", ""); h2.Get("Content-Security-Policy") == csp {
+		t.Error("the nonce repeats")
+	}
+}
+
+func TestLimitAddr(t *testing.T) {
+	for in, want := range map[string]string{"1.2.3.4": "1.2.3.4", "2001:db8:1:2:3::4": "2001:db8:1:2::/64", "fe80::1%eth0": "fe80::/64", "x": "x"} {
+		if got := limitAddr(in); got != want {
+			t.Error(in, got)
 		}
 	}
 }

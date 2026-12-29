@@ -1,7 +1,10 @@
 """Browser test against a fresh KMShare. Usage: e2e.py <url> <admin password> <screenshot folder>
-The served folder has to contain Dokumentumok/{Közös,Titkos}, Képek and Zene, each with an f.txt; language: hu."""
+The served folder has to contain Dokumentumok/{Közös,Titkos}, Képek and Zene, each with an f.txt,
+and the files of tests/fixtures.py; language: hu."""
 import json
+import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -9,6 +12,7 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 URL, PW, SHOTS = sys.argv[1:4]
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../server/web/icon-192.png")
 errors = []
 
 
@@ -45,6 +49,9 @@ with sync_playwright() as p:
     ctx = b.new_context(locale="hu-HU", viewport={"width": 1280, "height": 800})
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)) or print("JS ERROR", e))
+    foreign = []
+    page.on("request", lambda r: r.url.startswith(("http", "ws")) and not r.url.startswith(URL) and foreign.append(r.url))
+    page.on("console", lambda m: "Content Security Policy" in m.text and "/api/raw/" not in page.url and (errors.append(m.text) or print("CSP", m.text)))
     shot = lambda n: (page.wait_for_timeout(350), page.screenshot(path=f"{SHOTS}/{n}.png"))
     page.goto(URL)
     page.wait_for_selector("#login")
@@ -103,6 +110,10 @@ with sync_playwright() as p:
     names = lambda r: sorted(i["name"] for i in json.loads(r[1]).get("items", []))
     ok("root shows only the way", names(api("GET", "/api/resources/", a)) == ["Dokumentumok", "Zene"], api("GET", "/api/resources/", a))
     ok("parent shows only the allowed", names(api("GET", "/api/resources/Dokumentumok/", a)) == ["Közös"])
+    for link in ("/api/resources/Zene/titkos/", "/api/raw/Zene/titkos/f.txt"):
+        r = api("GET", link, a)
+        ok("a symbolic link does not lead around the rules " + link, r[0] == 403, r)
+    ok("and is not listed", names(api("GET", "/api/resources/Zene/", a)) == ["f.txt"])
     ok("read allowed", api("GET", "/api/raw/Zene/f.txt", a) == (200, "Zene\n"))
     for path in ("/api/raw/Képek/f.txt", "/api/raw/Dokumentumok/Titkos/f.txt", "/api/resources/Dokumentumok/Titkos/", "/api/raw/olvass.md",
                  "/api/resources/Zene/../Képek/", "/api/raw/Zene/..%2FKépek/f.txt", "/api/raw/Zene/%2E%2E/Képek/f.txt"):
@@ -136,6 +147,21 @@ with sync_playwright() as p:
     ok("the rest is intact", api("GET", "/api/raw/Dokumentumok/Titkos/f.txt", t)[0] == 200)
     ok("editing allowed", api("PUT", "/api/resources/Zene/uj.txt", a, "y")[0] == 200)
 
+    u["perm"].update(share=True)
+    api("PUT", "/api/users/2", t, json.dumps({"what": "user", "which": ["perm"], "current_password": PW, "data": u}))
+    r = api("POST", "/api/share/Képek", a, "{}")
+    ok("a denied folder cannot be read through a share", r[0] >= 400 or api("GET", "/api/public/share/" + json.loads(r[1])["hash"])[0] in (403, 404), r)
+    r = api("POST", "/api/share/Dokumentumok", a, "{}")
+    ok("a share shows only the allowed", names(api("GET", "/api/public/share/" + json.loads(r[1])["hash"])) == ["Közös"], r)
+
+    # a new password ends the running sessions (GHSA-v7vv-5wj2-gfcj)
+    u["password"] = "AnnaJelszo5678"
+    time.sleep(1.1)
+    api("PUT", "/api/users/2", t, json.dumps({"what": "user", "which": ["password"], "current_password": PW, "data": u}))
+    ok("old session ended", api("GET", "/api/resources/", a)[0] == 401 and api("POST", "/api/renew", a, "")[0] == 401)
+    ok("others are not affected", api("GET", "/api/resources/", t)[0] == 200)
+    a = token("anna", "AnnaJelszo5678")
+
     # edit: more rights, all folders; applies to the running session too
     page.locator(".km-user", has_text="anna").click()
     page.wait_for_selector(".km-dir")
@@ -144,12 +170,12 @@ with sync_playwright() as p:
     form.get_by_text("Minden mappa").click()
     form.locator("input[autocomplete=current-password]").fill("rossz")
     form.get_by_text("Mentés", exact=True).click()
-    page.wait_for_function("document.querySelector('.km-msg').textContent.includes('hibás')")
+    page.locator(".km-msg", has_text="hibás").wait_for()
     form.locator("input[autocomplete=current-password]").fill(PW)
     form.get_by_text("Mentés", exact=True).click()
     page.wait_for_selector(".km-user >> text=Minden mappa")
     ok("new rights", api("DELETE", "/api/resources/Zene/uj.txt", a)[0] == 204 and api("GET", "/api/raw/Képek/f.txt", a)[0] == 200)
-    ok("password kept", token("anna", "AnnaJelszo1234").count(".") == 2)
+    ok("password kept", token("anna", "AnnaJelszo5678").count(".") == 2)
     page.locator(".km-user", has_text="admin").first.click()
     ok("first admin is protected", form.get_by_text("Felhasználó törlése").count() == 0 and form.locator("input[type=checkbox]").first.is_disabled())
     page.keyboard.press("Escape")
@@ -169,17 +195,36 @@ with sync_playwright() as p:
     page.get_by_text("Alapértelmezett megjelenés visszaállítása").click()
     page.get_by_text("Mindenkinek").click()
     page.locator("#km-panel input[maxlength='40']").fill("Családi KMShare")
-    page.locator("#km-panel textarea").first.fill("Üdv nálunk!")
     page.locator("#km-panel .km-code").fill("/* saját */")
     with page.expect_file_chooser() as fc:
         page.get_by_text("Feltöltés", exact=True).last.click()
     fc.value.set_files(SHOTS + "/2-files.png")
-    page.wait_for_function("document.documentElement.dataset.kmBg === 'image'")
+    page.wait_for_selector("html[data-km-bg=image]")
     ok("upload keeps the unsaved fields", page.locator("#km-panel input[maxlength='40']").input_value() == "Családi KMShare")
     page.locator("#km-panel .km-seg button", has_text="Színátmenet").click()
     page.get_by_text("Mentés", exact=True).click()
-    page.wait_for_function("document.querySelector('.km-msg').textContent.includes('Mentve')")
+    page.locator(".km-msg", has_text="Mentve").wait_for()
+    page.locator(".km-tabs button", has_text="Belépőoldal").click()
+    page.get_by_label("Cím", exact=True).fill("Kovács család")
+    page.locator("#km-panel textarea").first.fill("Üdv nálunk!")
+    page.locator("#km-panel .km-seg button", has_text="Bal").click()
+    page.locator("#km-panel .km-seg button", has_text="Üveg").click()
+    page.get_by_text("Az oldal színével egyezik").click()
+    page.locator(".km-colors button").nth(5).click()
+    for i in range(2):
+        with page.expect_file_chooser() as fc:
+            page.locator("#km-panel").get_by_text("Feltöltés", exact=True).nth(i).click()
+        fc.value.set_files([ICON, SHOTS + "/1-login.png"][i])
+        page.locator(".km-msg", has_text="Mentve").wait_for()
+    page.wait_for_selector(".km-pv[data-bg=image]")
+    ok("preview", page.locator(".km-pv b").inner_text() == "Kovács család" and page.locator(".km-pv").get_attribute("data-bg") == "image")
+    page.locator(".km-body").evaluate("e => e.scrollTop = 0")
+    shot("10-login-settings")
+    page.get_by_text("Mentés", exact=True).click()
+    page.locator(".km-msg", has_text="Mentve").wait_for()
+    page.wait_for_timeout(200)
     page.keyboard.press("Escape")
+    ok("saved without a question", page.locator("#km-panel").count() == 0)
     page.goto(URL + "/settings/users")
     page.wait_for_selector("table")
     shot("6-settings")
@@ -199,7 +244,31 @@ with sync_playwright() as p:
     guest.screenshot(path=SHOTS + "/7-share.png")
     guest.goto(URL + "/login")
     guest.wait_for_selector("#km-welcome")
-    ok("site name and text", "Családi" in guest.title() and guest.inner_text("#km-welcome") == "Üdv nálunk!")
+    ok("site name and text", guest.inner_text("#login h1") == "Kovács család" and "Családi" in guest.title() and guest.inner_text("#km-welcome") == "Üdv nálunk!")
+
+    ok("login look", guest.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--km-accent')").strip() == "#e11d48"
+       and guest.locator("#login[data-km-card=glass][data-km-layout=left]").count() == 1 and "login-logo" in guest.locator("#login img").get_attribute("src"))
+    guest.wait_for_timeout(400)
+    guest.screenshot(path=SHOTS + "/11-login-custom.png")
+    login(guest, "admin", PW)
+    guest.wait_for_timeout(200)
+    ok("the look of the login ends there", guest.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--km-accent')").strip() == "#4f6ef7")
+
+    # viewers under the content security policy
+    for name in ("Képek/kép.png", "olvass.md", "teszt.pdf", "könyv.epub", "a.html"):
+        page.goto(URL + "/files/" + urllib.parse.quote(name))
+        page.wait_for_timeout(1500)
+    ok("editor works", page.locator(".ace_content").count() > 0 and page.locator(".ace_tag").count() > 0)
+    ok("nothing comes from other sites", not foreign, foreign)
+
+    # a file with a script must not run as the site
+    page.evaluate("window.name = ''")
+    for name in ("xss.html", "xss.svg"):
+        r = page.goto(URL + "/api/raw/" + name + "?inline=true")
+        page.wait_for_timeout(200)
+        ok("script does not run: " + name, page.evaluate("window.name") == "" and "script-src 'none'" in r.headers.get("content-security-policy", ""), r.headers)
+    page.goto(URL + "/files/")
+    page.wait_for_selector("#km-users")
 
     mob = b.new_context(**{**p.devices["iPhone 13"], "locale": "hu-HU"}).new_page()
     login(mob, "admin", PW)
@@ -217,7 +286,8 @@ with sync_playwright() as p:
     form.locator("input[autocomplete=current-password]").fill(PW)
     form.get_by_text("Felhasználó törlése").click()
     form.get_by_text("Biztosan törlöd").click()
-    page.wait_for_function("document.querySelectorAll('.km-user').length === 1")
+    page.locator(".km-user", has_text="admin").wait_for()
+    ok("deleted", page.locator(".km-user").count() == 1)
     ok("deleted user is locked out", api("GET", "/api/resources/", a)[0] >= 400)
     b.close()
 print("FAILED:" if errors else "ALL OK", *errors)

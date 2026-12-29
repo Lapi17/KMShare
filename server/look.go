@@ -29,23 +29,56 @@ type look struct {
 	Logo       string `json:"logo"`      // stored file name, empty: built-in logo
 	Wallpaper  string `json:"wallpaper"` // stored file name, empty: none
 	Rev        int    `json:"rev"`
+
+	// the sign-in page
+	LoginTitle      string `json:"loginTitle"`      // empty: the site name
+	LoginShowTitle  bool   `json:"loginShowTitle"`  //
+	LoginShowLogo   bool   `json:"loginShowLogo"`   //
+	LoginLogoSize   int    `json:"loginLogoSize"`   // px
+	LoginLayout     string `json:"loginLayout"`     // center, left or right
+	LoginCard       string `json:"loginCard"`       // solid, glass or none
+	LoginAccent     string `json:"loginAccent"`     // empty: the accent color of the site
+	LoginMode       string `json:"loginMode"`       // site, auto, light or dark
+	LoginBackground string `json:"loginBackground"` // site, plain, gradient or image
+	LoginLogo       string `json:"loginLogo"`       // stored file name, empty: the logo of the site
+	LoginWallpaper  string `json:"loginWallpaper"`  // stored file name, empty: none
 }
 
 var (
 	colorRe     = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 	backgrounds = []string{"plain", "gradient", "image"}
 	densities   = []string{"comfortable", "compact"}
+	layouts     = []string{"center", "left", "right"}
+	cards       = []string{"solid", "glass", "none"}
 	fonts       = []string{"system", "rounded", "serif", "mono"}
 	imageTypes  = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 )
 
 func defaultLook() look {
-	return look{Accent: "#4f6ef7", Background: "gradient", Radius: 12, Density: "comfortable", Font: "system", FontSize: 15}
+	return look{Accent: "#4f6ef7", Background: "gradient", Radius: 12, Density: "comfortable", Font: "system", FontSize: 15,
+		LoginShowTitle: true, LoginShowLogo: true, LoginLogoSize: 64, LoginLayout: "center", LoginCard: "solid", LoginMode: "site", LoginBackground: "site"}
+}
+
+var imageKinds = []string{"logo", "wallpaper", "login-logo", "login-wallpaper"}
+
+// image returns the stored file name of an image and, for wallpapers, the setting that shows it.
+func (l *look) image(kind string) (name, background *string) {
+	switch kind {
+	case "logo":
+		return &l.Logo, nil
+	case "wallpaper":
+		return &l.Wallpaper, &l.Background
+	case "login-logo":
+		return &l.LoginLogo, nil
+	default:
+		return &l.LoginWallpaper, &l.LoginBackground
+	}
 }
 
 func (l *look) validate() error {
 	l.Accent = strings.ToLower(l.Accent)
-	l.LoginText = strings.TrimSpace(l.LoginText)
+	l.LoginAccent = strings.ToLower(l.LoginAccent)
+	l.LoginText, l.LoginTitle = strings.TrimSpace(l.LoginText), strings.TrimSpace(l.LoginTitle)
 	switch {
 	case !colorRe.MatchString(l.Accent):
 		return errors.New("accent must be a #rrggbb color")
@@ -61,6 +94,20 @@ func (l *look) validate() error {
 		return errors.New("font size must be between 13 and 19")
 	case utf8.RuneCountInString(l.LoginText) > 300:
 		return errors.New("the welcome text is too long")
+	case utf8.RuneCountInString(l.LoginTitle) > 60:
+		return errors.New("the title of the sign-in page is too long")
+	case l.LoginAccent != "" && !colorRe.MatchString(l.LoginAccent):
+		return errors.New("the accent of the sign-in page must be a #rrggbb color")
+	case l.LoginLogoSize < 32 || l.LoginLogoSize > 200:
+		return errors.New("the logo size must be between 32 and 200")
+	case !slices.Contains(layouts, l.LoginLayout):
+		return errors.New("unknown layout")
+	case !slices.Contains(cards, l.LoginCard):
+		return errors.New("unknown card style")
+	case l.LoginMode != "site" && !validMode(l.LoginMode):
+		return errors.New("unknown theme of the sign-in page")
+	case l.LoginBackground != "site" && !slices.Contains(backgrounds, l.LoginBackground):
+		return errors.New("unknown background of the sign-in page")
 	case len(l.CustomCSS) > 64<<10:
 		return errors.New("the custom CSS is too long")
 	}
@@ -111,7 +158,10 @@ func openLook(dir string) (*lookStore, error) {
 		return nil, fmt.Errorf("%s: %w", s.file(), err)
 	}
 	// the names come from this program; a hand-edited file must not point elsewhere
-	l.Logo, l.Wallpaper = safeName(l.Logo), safeName(l.Wallpaper)
+	for _, kind := range imageKinds {
+		name, _ := l.image(kind)
+		*name = safeName(*name)
+	}
 	s.cur = l
 	return s, nil
 }
@@ -151,15 +201,19 @@ func (s *lookStore) update(l look) (look, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l.Logo, l.Wallpaper = s.cur.Logo, s.cur.Wallpaper
-	if l.Background == "image" && l.Wallpaper == "" {
-		return look{}, badRequest{errors.New("upload a background image first")}
+	for _, kind := range imageKinds {
+		name, background := l.image(kind)
+		current, _ := s.cur.image(kind)
+		*name = *current
+		if background != nil && *background == "image" && *name == "" {
+			return look{}, badRequest{errors.New("upload a background image first")}
+		}
 	}
 	err := s.save(l)
 	return s.cur, err
 }
 
-// setImage stores (or, with no data, removes) the logo or the wallpaper.
+// setImage stores (or, with no data, removes) an image.
 func (s *lookStore) setImage(kind string, data []byte) (look, error) {
 	name := ""
 	if data != nil {
@@ -172,10 +226,7 @@ func (s *lookStore) setImage(kind string, data []byte) (look, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l := s.cur
-	target := &l.Logo
-	if kind == "wallpaper" {
-		target = &l.Wallpaper
-	}
+	target, background := l.image(kind)
 	old := *target
 	if name != "" {
 		if err := writeFile(filepath.Join(s.dir, name), data); err != nil {
@@ -183,11 +234,11 @@ func (s *lookStore) setImage(kind string, data []byte) (look, error) {
 		}
 	}
 	*target = name
-	if kind == "wallpaper" {
+	if background != nil {
 		if name != "" {
-			l.Background = "image"
-		} else if l.Background == "image" {
-			l.Background = defaultLook().Background
+			*background = "image"
+		} else if *background == "image" {
+			*background = map[string]string{"wallpaper": "gradient", "login-wallpaper": "site"}[kind]
 		}
 	}
 	if err := s.save(l); err != nil {

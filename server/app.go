@@ -3,17 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,6 +40,7 @@ type app struct {
 	proxy   *httputil.ReverseProxy
 	backend *http.Client
 	limit   *limiter
+	ended   *endedSessions
 	mux     *http.ServeMux
 }
 
@@ -45,11 +49,15 @@ func newApp(o options) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	ended, err := openEnded(o.config)
+	if err != nil {
+		return nil, err
+	}
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", o.socket)
 	}
 	tr := &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, DisableCompression: true}
-	a := &app{o: o, look: store, limit: newLimiter(tryWindow), mux: http.NewServeMux(),
+	a := &app{o: o, look: store, limit: newLimiter(tryWindow), ended: ended, mux: http.NewServeMux(),
 		backend: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
 	a.proxy = &httputil.ReverseProxy{
 		Transport:     tr,
@@ -57,7 +65,8 @@ func newApp(o options) (*app, error) {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(&url.URL{Scheme: "http", Host: "filebrowser"})
 			r.Out.Host = r.In.Host
-			r.Out.URL.RawQuery = r.In.URL.RawQuery // unchanged, whatever the file name contains
+			r.Out.Header.Set("X-Real-Ip", a.clientAddr(r.In)) // for the log; the client's own value could be forged
+			r.Out.URL.RawQuery = r.In.URL.RawQuery            // unchanged, whatever the file name contains
 			if isPage(r.In.URL.Path) {
 				r.Out.Header.Del("Accept-Encoding") // the page is modified below
 			}
@@ -77,13 +86,16 @@ func newApp(o options) (*app, error) {
 	a.mux.HandleFunc("GET /_km/custom.css", func(w http.ResponseWriter, r *http.Request) {
 		send(w, r, "text/css; charset=utf-8", []byte(a.look.get().CustomCSS))
 	})
-	a.mux.HandleFunc("GET /_km/wallpaper", func(w http.ResponseWriter, r *http.Request) {
-		if !a.sendImage(w, r, a.look.get().Wallpaper) {
-			http.NotFound(w, r)
-		}
-	})
+	// the syntax highlighting of the editor (File Browser would load it from a public CDN)
+	a.mux.Handle("GET /_km/ace/", http.StripPrefix("/_km/ace/", http.FileServerFS(filesOnly{os.DirFS(o.ace)})))
 	a.mux.HandleFunc("PUT /_km/look", a.admin(a.putLook))
-	for _, kind := range []string{"logo", "wallpaper"} {
+	for _, kind := range imageKinds {
+		a.mux.HandleFunc("GET /_km/"+kind, func(w http.ResponseWriter, r *http.Request) {
+			l := a.look.get()
+			if name, _ := l.image(kind); !a.sendImage(w, r, *name) {
+				http.NotFound(w, r)
+			}
+		})
 		a.mux.HandleFunc("PUT /_km/"+kind, a.admin(a.putImage(kind)))
 		a.mux.HandleFunc("DELETE /_km/"+kind, a.admin(func(w http.ResponseWriter, r *http.Request) {
 			l, err := a.look.setImage(kind, nil)
@@ -107,6 +119,16 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// File Browser cleans the paths itself and file names may contain anything (for example "//"),
 	// so everything that is not ours bypasses the redirects of ServeMux.
 	p := r.URL.Path
+	if p != "/api/login" && !strings.HasPrefix(p, "/api/public/") && a.ended.refuses(r) {
+		if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/_km/") && r.Method != http.MethodGet {
+			http.Error(w, "The password has changed, sign in again", http.StatusUnauthorized)
+			return
+		}
+	}
+	if r.Method == http.MethodPut && strings.HasPrefix(p, "/api/users/") {
+		a.putUser(w, r)
+		return
+	}
 	if strings.HasPrefix(p, "/_km/") || strings.HasPrefix(p, "/static/img/") || p == "/api/login" {
 		a.mux.ServeHTTP(w, r)
 	} else if strings.HasPrefix(p, "/api/public/") {
@@ -117,7 +139,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	maxPlainUpload = 16 << 20 // POST /api/resources; the interface uploads files through /api/tus, without a limit
+	maxPlainUpload = 1 << 20 // POST /api/resources; the interface uploads files through /api/tus, without a limit
 	maxSubtitle    = 10 << 20
 )
 
@@ -190,15 +212,23 @@ func (a *app) modifyPage(res *http.Response) error {
 	if err != nil {
 		return err
 	}
-	page = a.inject(page)
+	nonce := rand.Text()
+	page = a.inject(page, nonce)
 	res.Body = io.NopCloser(bytes.NewReader(page))
 	res.ContentLength = int64(len(page))
 	res.Header.Set("Content-Length", strconv.Itoa(len(page)))
 	res.Header.Set("Cache-Control", "no-store")
+	res.Header.Set("Content-Security-Policy", fmt.Sprintf(pagePolicy, nonce))
 	return nil
 }
 
-func (a *app) inject(page []byte) []byte {
+// pagePolicy allows only our own scripts: script smuggled into a page (XSS) does not run and cannot send data out.
+const pagePolicy = "default-src 'self'; script-src 'self' 'nonce-%s'; style-src 'self' 'unsafe-inline' blob:; " +
+	"img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data: blob:; worker-src 'self' blob:; " +
+	"frame-src 'self' blob:; manifest-src 'self' blob:; object-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
+func (a *app) inject(page []byte, nonce string) []byte {
+	page = bytes.ReplaceAll(page, []byte("<script"), []byte(`<script nonce="`+nonce+`"`))
 	l := a.look.get()
 	pub := l
 	pub.CustomCSS = ""                                                       // loaded as a style sheet
@@ -209,7 +239,7 @@ func (a *app) inject(page []byte) []byte {
 	if strings.TrimSpace(l.CustomCSS) != "" {
 		fmt.Fprintf(&b, `<link rel="stylesheet" href="/_km/custom.css?v=%s">`, v)
 	}
-	fmt.Fprintf(&b, `<script>window.KMShare=%s</script><script src="/_km/kmshare.js?v=%s"></script></head>`, conf, v)
+	fmt.Fprintf(&b, `<script nonce="%s">window.KMShare=%s</script><script src="/_km/kmshare.js?v=%s"></script></head>`, nonce, conf, v)
 	page = bytes.Replace(page, []byte("</head>"), []byte(b.String()), 1)
 	return bytes.Replace(page, []byte(`content="File Browser"`), []byte(`content="KMShare"`), 1)
 }
@@ -237,12 +267,39 @@ func (a *app) sendImage(w http.ResponseWriter, r *http.Request, name string) boo
 	if name == "" {
 		return false
 	}
-	data, err := os.ReadFile(filepath.Join(a.o.config, name))
+	f, err := os.OpenInRoot(a.o.config, name)
 	if err != nil {
 		return false
 	}
-	send(w, r, http.DetectContentType(data), data)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	for ctype, ext := range imageTypes { // set at the upload from the content, never by the client
+		if ext == filepath.Ext(name) {
+			w.Header().Set("Content-Type", ctype)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size()))
+	http.ServeContent(w, r, "", time.Time{}, f)
 	return true
+}
+
+// filesOnly hides the folder listings.
+type filesOnly struct{ fs.FS }
+
+func (f filesOnly) Open(name string) (fs.File, error) {
+	file, err := f.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := file.Stat(); err != nil || info.IsDir() {
+		file.Close()
+		return nil, fs.ErrNotExist
+	}
+	return file, nil
 }
 
 func (a *app) logo(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +456,10 @@ func (a *app) setBranding(ctx context.Context, token, name, mode, color string) 
 }
 
 func (a *app) putImage(kind string) http.HandlerFunc {
-	limit := map[string]int64{"logo": 2 << 20, "wallpaper": 10 << 20}[kind]
+	limit := int64(2 << 20)
+	if strings.HasSuffix(kind, "wallpaper") {
+		limit = 10 << 20
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
@@ -428,6 +488,16 @@ func (a *app) clientAddr(r *http.Request) string {
 	return host
 }
 
+// limitAddr is the address as the limiter counts it: one IPv6 subscriber has a whole /64.
+func limitAddr(addr string) string {
+	if ip, err := netip.ParseAddr(addr); err == nil && ip.Is6() && !ip.Is4In6() {
+		if net, err := ip.WithZone("").Prefix(64); err == nil {
+			return net.String()
+		}
+	}
+	return addr
+}
+
 type statusWriter struct {
 	http.ResponseWriter
 	code int
@@ -443,8 +513,8 @@ func (s *statusWriter) WriteHeader(code int) {
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 func (a *app) guarded(w http.ResponseWriter, r *http.Request, target string, wrong int) {
-	addr := a.clientAddr(r)
-	key := addr + "|" + target
+	addr := limitAddr(a.clientAddr(r))
+	key := fmt.Sprintf("%s|%x", addr, sha256.Sum256([]byte(target))) // the size of the key must not depend on the client
 	if a.limit.blocked(key, userTries) || a.limit.blocked(addr, addrTries) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(tryWindow.Seconds())))
 		http.Error(w, "Too many wrong passwords. Try again in 15 minutes.", http.StatusTooManyRequests)

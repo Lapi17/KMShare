@@ -1,8 +1,8 @@
 # KMShare
 
-A clean, customizable file manager and file sharing server in one Docker container. It is built on the official
-release of [File Browser](https://github.com/filebrowser/filebrowser) 2.63.23, with its own interface, an easy user editor,
-personalization and extra protection. The interface is available in English and Hungarian (the file manager in 30+ languages).
+A clean, customizable file manager and file sharing server in one Docker container. It is built on
+[File Browser](https://github.com/filebrowser/filebrowser) 2.63.23, with its own interface, an easy user editor,
+personalization and security fixes. The interface is available in English and Hungarian (the file manager in 30+ languages).
 
 ![Files](docs/files.png)
 
@@ -11,8 +11,9 @@ personalization and extra protection. The interface is available in English and 
 - **Users** - the first user is the administrator, who adds the others and decides what each of them may do
   (read, upload, edit, rename, delete, share) and where (**all folders** or **only the selected ones**)
 - **Personalize** - theme, accent color, background, rounding, text size, spacing and font, for yourself or for everyone;
-  the administrator can also set the name, logo, wallpaper, welcome text and custom CSS
-- **Protection** - runs as a normal user, limits password guessing, command execution is off
+  the administrator can also set the name, logo, wallpaper and custom CSS
+- **Sign-in page** - its own logo, title, welcome text, color, theme, background image, position and box style, with a preview
+- **Protection** - runs as a normal user, limits password guessing, strict content security policy, no command execution, nothing is loaded from other sites
 
 | Users | Personalize |
 | --- | --- |
@@ -43,24 +44,32 @@ Update: `docker compose pull && docker compose up -d`. Backup: the `config` fold
 
 Forgotten password: `docker compose stop && docker compose run --rm kmshare passwd admin 'NewPassword123' && docker compose up -d`
 
-## Security - please read
+## Security
 
-File Browser was archived on 2026-09-01 and gets no more security fixes. KMShare closes these known holes in front of it:
-[deleting folders without the right to delete](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-c4fr-5f24-4wrj),
-[memory exhaustion through commands](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) and
-[through subtitles](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp).
-What remains, and what to do about it:
+File Browser was archived on 2026-09-01 and gets no more security fixes, so KMShare does not use its old binary: it builds the
+same version from source with current dependencies and [fixes](filebrowser/kmshare.patch). Of the advisories open at the end of 2026 these are closed:
 
-- Use it on the home network or over a VPN. On the internet, put it behind HTTPS and another layer of sign-in.
-- A symbolic link in an allowed folder gives access to its target within the shared folder, even if the target is not selected.
-- Changing a password does not end the running sessions (up to 12 hours, renewed while in use). Changed permissions apply immediately; deleting the user ends access.
-- A share link belongs to the path: if the file is renamed and another one takes its name, the link shows the new one.
+| Advisory | Problem |
+| --- | --- |
+| GHSA-c4fr-5f24-4wrj | deleting folders without the right to delete |
+| GHSA-7w29-q235-57m9 | symbolic links leading around the folder rules |
+| GHSA-448h-jr2h-3vhp, GHSA-39cx-23x9-5c8p | memory exhaustion through subtitles and commands |
+| GHSA-8q5j-8wcr-8v2v | archive downloads hanging on named pipes |
+| GHSA-v7vv-5wj2-gfcj | sessions surviving a password change |
+
+Still open upstream, with low severity: a share link belongs to the path, so it stays after the file is renamed or deleted by somebody else
+and would show a new file of the same name (delete unused links in Settings > Share management); parallel uploads may exceed their declared size.
+
+Good to know:
+
+- KMShare itself speaks HTTP. At home or over a VPN that is fine; on the internet use an HTTPS reverse proxy (and `KMSHARE_TRUST_PROXY=true`).
 - Leave "Allow users to signup" off, or set a default folder first: new users would see everything.
-- Global rules (Settings) are overridden inside the folders selected for a user.
+- The global rules in the settings are overridden inside the folders selected for a user.
+- After the first start you can remove `KMSHARE_ADMIN_PASSWORD` from `.env`; it is stored only as a hash.
 
 ## Development
 
 `server/` is a small Go program without dependencies: it starts File Browser on a private socket and adds the interface (`server/web`).
-`docker build .` runs the unit tests; `tests/e2e.py` is a browser test (Playwright) for the interface and the permissions.
+`filebrowser/kmshare.patch` holds the changes to File Browser. `docker build .` runs the unit tests of both; `tests/e2e.py` is a browser test (Playwright) for the interface and the permissions.
 
 License: Apache 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

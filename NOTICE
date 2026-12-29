@@ -1,6 +1,8 @@
 KMShare
 Copyright 2026 Lapi17
 
-KMShare contains the unmodified release binary of File Browser
+KMShare contains File Browser 2.63.23, modified as described in filebrowser/kmshare.patch
 (https://github.com/filebrowser/filebrowser), Copyright File Browser contributors,
 licensed under the Apache License, Version 2.0.
+
+The text editor is Ace (https://github.com/ajaxorg/ace), Copyright (c) 2010, Ajax.org B.V., BSD 3-Clause License.

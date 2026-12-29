@@ -43,6 +43,9 @@ func (l *limiter) fail(keys ...string) {
 		for k := range l.fails {
 			l.recent(k)
 		}
+		if len(l.fails) > 100000 { // an attack from very many addresses must not use up the memory
+			return
+		}
 	}
 	for _, k := range keys {
 		if list := l.recent(k); len(list) < 200 {

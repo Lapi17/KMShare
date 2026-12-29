@@ -1,7 +1,7 @@
 // KMShare: a clean, customizable file manager and file sharing server.
 //
 // This program is the front of the container. It prepares the data folders, starts File Browser
-// (the official, unmodified release) on a private Unix socket and publishes it with the KMShare
+// (see filebrowser/) on a private Unix socket and publishes it with the KMShare
 // interface, the personalization API and protection against password guessing.
 package main
 
@@ -32,8 +32,8 @@ var Version = "dev"
 const minPassword = 12
 
 type options struct {
-	listen, bin, root, config, socket string
-	trustProxy                        bool
+	listen, bin, root, config, socket, ace string
+	trustProxy                             bool
 }
 
 func env(key, def string) string {
@@ -51,6 +51,7 @@ func loadOptions() options {
 		root:       env("KMSHARE_ROOT", "/srv"),
 		config:     env("KMSHARE_CONFIG", "/config"),
 		socket:     env("KMSHARE_SOCKET", "/tmp/kmshare.sock"),
+		ace:        "/usr/share/kmshare/ace",
 		trustProxy: trust,
 	}
 }
@@ -72,6 +73,12 @@ func main() {
 	case args[0] == "passwd" && len(args) == 3:
 		if err = dropPrivileges(o); err == nil {
 			err = o.filebrowser("users", "update", "--password="+args[2], "--", args[1])
+		}
+		if err == nil { // the ID is not known here: everybody has to sign in again
+			var ended *endedSessions
+			if ended, err = openEnded(o.config); err == nil {
+				err = ended.end(everyone)
+			}
 		}
 		if err == nil {
 			fmt.Println("Password changed.")
@@ -122,7 +129,12 @@ func dropPrivileges(o options) error {
 		log.Print("WARNING: PUID=0, KMShare keeps running as root")
 		return nil
 	}
-	err := filepath.WalkDir(o.config, func(p string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot(o.config) // confined: a link swapped in meanwhile cannot lead out of the folder
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -133,7 +145,7 @@ func dropPrivileges(o options) error {
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == uid && int(st.Gid) == gid {
 			return nil
 		}
-		return os.Lchown(p, uid, gid)
+		return root.Lchown(p, uid, gid)
 	})
 	if err != nil {
 		return fmt.Errorf("configuration folder: %w", err)

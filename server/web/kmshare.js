@@ -23,6 +23,11 @@
     "Saved.": "Mentve.", "Saving failed: {}": "Nem sikerült menteni: {}", "The image is too large.": "A kép túl nagy.",
     "Close": "Bezárás", "Built on File Browser (Apache 2.0)": "A File Browserre épül (Apache 2.0)",
     "The name cannot be empty.": "A név nem lehet üres.", "Upload a background image first.": "Előbb tölts fel egy háttérképet.",
+    "Sign-in page": "Belépőoldal", "How the sign-in page looks for everyone.": "Így látja mindenki a belépőoldalt.",
+    "Title": "Cím", "Show the title": "Cím megjelenítése", "Show the logo": "Logó megjelenítése", "Logo size": "Logó mérete",
+    "Own logo for the sign-in page": "Külön logó a belépőoldalra", "Own background image for the sign-in page": "Külön háttérkép a belépőoldalra",
+    "Position": "Elhelyezés", "Left": "Bal", "Center": "Közép", "Right": "Jobb", "Box": "Doboz", "Solid": "Tömör", "Glass": "Üveg", "None": "Nincs",
+    "As the site": "Mint az oldal", "Same color as the site": "Az oldal színével egyezik", "Preview": "Előnézet", "Sign in": "Belépés",
     "Users": "Felhasználók", "New user": "Új felhasználó", "Edit": "Szerkesztés", "Back": "Vissza", "Create user": "Felhasználó létrehozása",
     "Delete user": "Felhasználó törlése", "Really delete? Click again.": "Biztosan törlöd? Kattints újra.",
     "The user's files are kept.": "A felhasználó fájljai megmaradnak.",
@@ -84,11 +89,16 @@
   };
   const darkQuery = matchMedia("(prefers-color-scheme: dark)");
   const current = () => (draft ? { ...site, ...draft } : { ...site, mode: siteMode, ...mine });
+  const onLogin = () => location.pathname === "/login";
+  const loginLook = (v) => ({ ...v, accent: v.loginAccent || v.accent, mode: v.loginMode === "site" ? v.mode : v.loginMode,
+    background: v.loginBackground === "site" ? v.background : v.loginBackground,
+    picture: v.loginBackground === "image" ? "login-wallpaper" : "wallpaper" });
   const apply = () => {
-    const v = current();
+    const v = onLogin() ? loginLook(current()) : current();
     const mode = v.mode === "auto" ? (darkQuery.matches ? "dark" : "light") : v.mode;
     if (root.className !== mode) root.className = mode; // File Browser keeps the theme in the class
-    const bg = v.background === "image" && !site.wallpaper ? "gradient" : v.background;
+    const picture = v.picture || "wallpaper";
+    const bg = v.background === "image" && !site[picture === "wallpaper" ? "wallpaper" : "loginWallpaper"] ? "gradient" : v.background;
     root.dataset.kmBg = bg;
     root.dataset.kmDensity = v.density;
     const set = (k, val) => root.style.setProperty(k, val);
@@ -97,7 +107,7 @@
     set("--km-radius", v.radius + "px");
     set("--km-font", FONTS[v.font]);
     set("--km-size", v.fontSize + "px");
-    set("--km-wallpaper", bg === "image" ? `url("/_km/wallpaper?v=${site.rev}")` : "none");
+    set("--km-wallpaper", bg === "image" ? `url("/_km/${picture}?v=${site.rev}")` : "none");
     set("--km-version", JSON.stringify(`KMShare ${KM.version}`));
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", v.accent);
   };
@@ -155,6 +165,7 @@
     mark(value);
     return field("Accent color", row);
   };
+  const flag = (label, value, pick) => el("label", { class: "km-check" }, el("input", { type: "checkbox", checked: value, onchange: (e) => pick(e.target.checked) }), el("span", {}, t(label)));
   // the controls that both tabs share
   const lookFields = (v, set) => [
     seg("Theme", [["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]], v.mode, (x) => set("mode", x)),
@@ -195,6 +206,7 @@
       try {
         await send(method, path, body);
         if (key === "wallpaper") draft.background = site.background;
+        if (key === "loginWallpaper") draft.loginBackground = site.loginBackground;
         if (key === "logo") document.querySelectorAll("header img, #login img").forEach((i) => (i.src = "/static/img/logo.svg?v=" + site.rev));
         apply();
         draw();
@@ -218,14 +230,60 @@
         el("button", { type: "button", class: "km-btn km-quiet", onclick: () => { mine = {}; localStorage.removeItem(KEY); apply(); draw(); } }, t("Restore the default look")));
       return;
     }
-    const set = (k, v) => { draft[k] = v; draft.dirty = true; apply(); };
-    const text = (tag, key, props) => el(tag, { class: "km-input", value: draft[key], oninput: (e) => { draft[key] = e.target.value; draft.dirty = true; }, ...props });
+    const refresh = () => { apply(); preview?.update(); };
+    const set = (k, v) => { draft[k] = v; draft.dirty = true; refresh(); };
+    const text = (tag, key, props) => el(tag, { class: "km-input", value: draft[key], oninput: (e) => set(key, e.target.value), ...props });
+    const done = el("button", { type: "button", class: "km-btn km-main", onclick: save }, t("Save"));
+    let preview = null;
+    if (tab === "login") {
+      preview = loginPreview();
+      const same = flag("Same color as the site", !draft.loginAccent, (on) => { set("loginAccent", on ? "" : draft.accent); draw(); });
+      body.append(el("p", {}, t("How the sign-in page looks for everyone.")), field("Preview", preview.node),
+        el("div", { class: "km-field km-checks" }, flag("Show the logo", draft.loginShowLogo, (x) => set("loginShowLogo", x)), flag("Show the title", draft.loginShowTitle, (x) => set("loginShowTitle", x))),
+        image("Own logo for the sign-in page", "login-logo", "loginLogo", 2),
+        range("Logo size", 32, 200, draft.loginLogoSize, (x) => set("loginLogoSize", x)),
+        field("Title", text("input", "loginTitle", { maxLength: 60, placeholder: draft.name, ariaLabel: t("Title") })),
+        field("Welcome text on the sign-in page", text("textarea", "loginText", { maxLength: 300, rows: 2, ariaLabel: t("Welcome text on the sign-in page") })),
+        seg("Position", [["left", "Left"], ["center", "Center"], ["right", "Right"]], draft.loginLayout, (x) => set("loginLayout", x)),
+        seg("Box", [["solid", "Solid"], ["glass", "Glass"], ["none", "None"]], draft.loginCard, (x) => set("loginCard", x)),
+        seg("Theme", [["site", "As the site"], ["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]], draft.loginMode, (x) => set("loginMode", x)),
+        same, draft.loginAccent ? colors(draft.loginAccent, (x) => set("loginAccent", x)) : el("div", { class: "km-field" }),
+        seg("Background", [["site", "As the site"], ["plain", "Plain"], ["gradient", "Gradient"], ["image", "Image"]], draft.loginBackground, (x) => {
+          if (x === "image" && !site.loginWallpaper) { say(t("Upload a background image first."), true); return false; }
+          return set("loginBackground", x);
+        }),
+        image("Own background image for the sign-in page", "login-wallpaper", "loginWallpaper", 10), done);
+      preview.update();
+      return;
+    }
     body.append(el("p", {}, t("Default look for every user and for the shared pages.")),
       field("Name", text("input", "name", { maxLength: 40, ariaLabel: t("Name") })),
       image("Logo", "logo", "logo", 2), ...lookFields(draft, set), image("Background image", "wallpaper", "wallpaper", 10),
-      field("Welcome text on the sign-in page", text("textarea", "loginText", { maxLength: 300, rows: 2, ariaLabel: t("Welcome text on the sign-in page") })),
-      field("Custom CSS", text("textarea", "customCss", { rows: 5, spellcheck: false, class: "km-input km-code", ariaLabel: t("Custom CSS") })),
-      el("button", { type: "button", class: "km-btn km-main", onclick: save }, t("Save")));
+      field("Custom CSS", text("textarea", "customCss", { rows: 5, spellcheck: false, class: "km-input km-code", ariaLabel: t("Custom CSS") })), done);
+  };
+
+  // a small sign-in page that follows the unsaved changes
+  const loginPreview = () => {
+    const logo = el("img", { alt: "" }), title = el("b"), welcome = el("p");
+    const box = el("div", { class: "km-pv-box" }, logo, title, welcome, el("i"), el("i"), el("span", {}, t("Sign in")));
+    const node = el("div", { class: "km-pv" }, box);
+    const update = () => {
+      const v = loginLook(draft);
+      const mode = v.mode === "auto" ? (darkQuery.matches ? "dark" : "light") : v.mode;
+      const bg = v.background === "image" && !(v.picture === "wallpaper" ? site.wallpaper : site.loginWallpaper) ? "gradient" : v.background;
+      Object.assign(node.dataset, { mode, bg, layout: draft.loginLayout, card: draft.loginCard });
+      node.style.setProperty("--pv-accent", v.accent);
+      node.style.setProperty("--pv-on", onAccent(v.accent));
+      node.style.setProperty("--pv-image", `url("/_km/${v.picture}?v=${site.rev}")`);
+      logo.src = (site.loginLogo ? "/_km/login-logo" : "/static/img/logo.svg") + "?v=" + site.rev;
+      logo.hidden = !draft.loginShowLogo;
+      logo.style.height = draft.loginLogoSize / 2.4 + "px";
+      title.textContent = draft.loginTitle.trim() || draft.name;
+      title.hidden = !draft.loginShowTitle;
+      welcome.textContent = draft.loginText.trim();
+      welcome.hidden = !draft.loginText.trim();
+    };
+    return { node, update };
   };
 
   const startDraft = async () => {
@@ -285,9 +343,9 @@
   const open = () => {
     if (panel) return;
     tab = "mine";
-    const tabs = user()?.perm?.admin ? el("div", { class: "km-seg km-tabs" }, ...[["mine", "My view"], ["site", "For everyone"]].map(([id, text]) => {
+    const tabs = user()?.perm?.admin ? el("div", { class: "km-seg km-tabs" }, ...[["mine", "My view"], ["site", "For everyone"], ["login", "Sign-in page"]].map(([id, text]) => {
       const b = el("button", { type: "button", onclick: async () => {
-        if (id === tab || (id === "mine" ? !leaveDraft() : !(await startDraft()))) return;
+        if (id === tab || (id === "mine" ? !leaveDraft() : !draft && !(await startDraft()))) return;
         if (!panel) { draft = null; return; }
         tab = id;
         apply();
@@ -308,6 +366,7 @@
   const fb = async (method, path, body) => {
     const res = await fetch("/api/" + path, { method, body: body && JSON.stringify(body), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
     const text = await res.text();
+    if (res.status === 401) location.assign("/login"); // the session has ended, for example by changing the own password
     if (!res.ok) throw new Error(text.trim() || res.status);
     try { return JSON.parse(text); } catch { return null; }
   };
@@ -499,6 +558,7 @@
   // ------------------------------------------------------------ additions to the application
   const button = (id, ic, text, action) => el("button", { id, class: "action", type: "button", title: t(text), ariaLabel: t(text), onclick: action },
     icon(ic), el("span", {}, t(text)));
+  let wasLogin = onLogin();
   const extend = () => {
     const nav = document.querySelector("#app nav");
     const me = nav && nav.querySelector("#logout, .action") && !location.pathname.startsWith("/share/") ? user() : null;
@@ -512,8 +572,23 @@
       box.dataset.lang = root.lang;
       nav.insertBefore(box, nav.querySelector(":scope > .credits"));
     }
-    const title = document.querySelector("#login form h1");
-    if (title && site.loginText && !document.getElementById("km-welcome")) title.after(el("div", { id: "km-welcome" }, site.loginText));
+    if (onLogin() !== wasLogin) { wasLogin = onLogin(); apply(); }
+    const login = document.getElementById("login");
+    if (login && !login.dataset.kmCard) {
+      Object.assign(login.dataset, { kmCard: site.loginCard, kmLayout: site.loginLayout });
+      const title = login.querySelector("h1"), logo = login.querySelector("form img");
+      if (title) {
+        if (site.loginTitle) title.textContent = site.loginTitle;
+        title.hidden = !site.loginShowTitle;
+        if (site.loginText) title.after(el("div", { id: "km-welcome" }, site.loginText));
+      }
+      if (logo) {
+        logo.alt = FB.Name || "KMShare";
+        logo.hidden = !site.loginShowLogo;
+        if (site.loginLogo) logo.src = "/_km/login-logo?v=" + site.rev;
+        logo.style.height = site.loginLogoSize + "px";
+      }
+    }
   };
   document.addEventListener("DOMContentLoaded", () => {
     let queued = false;

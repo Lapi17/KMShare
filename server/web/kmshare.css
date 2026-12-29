@@ -109,11 +109,21 @@ html .context-menu, html #dropdown { border-radius: var(--km-small); }
 /* sign in */
 html #login { background: transparent; }
 html #login form { max-width: 23em; padding: 2.2em 2em 1.8em; background: var(--surfacePrimary); border: 1px solid var(--divider); border-radius: calc(var(--km-radius) * 1.4); box-shadow: 0 30px 70px -30px rgba(15, 23, 42, .35); }
-html #login img { object-fit: contain; border-radius: var(--km-small); }
+html #login img { object-fit: contain; border-radius: var(--km-small); width: auto; max-width: 100%; }
+html #login [hidden] { display: none; }
 html #login h1 { font-size: 1.6em; font-weight: 650; margin: .7em 0 1em; }
 html #login .button { margin-top: 1em; font-size: 1em; }
 html #login :is(.wrong, .logout-message) { border-radius: var(--km-small); margin-bottom: .8em; }
 html #login #km-welcome { margin: -.8em 0 1.3em; text-align: center; color: var(--textPrimary); white-space: pre-line; overflow-wrap: anywhere; }
+
+html #login { overflow-y: auto; display: flex; padding: 2rem 1.2rem; }
+html #login form { position: static; transform: none; width: 100%; margin: auto; }
+html #login[data-km-card="glass"] form { background: color-mix(in srgb, var(--surfacePrimary) 62%, transparent); backdrop-filter: blur(18px) saturate(1.3); }
+html #login[data-km-card="none"] form { background: none; border-color: transparent; box-shadow: none; }
+@media (min-width: 800px) {
+  html #login[data-km-layout="left"] form { margin: auto auto auto 8vw; }
+  html #login[data-km-layout="right"] form { margin: auto 8vw auto auto; }
+}
 
 /* shared pages */
 html .share { gap: 1em; padding-top: 1em; }
@@ -179,4 +189,17 @@ html .share canvas, html .share svg { background: #fff; padding: 8px; border-rad
 #km-panel .km-more[aria-expanded="true"] i { transform: rotate(90deg); }
 #km-panel .km-kids { padding-left: 1.4em; }
 #km-panel [hidden] { display: none !important; }
+#km-panel .km-pv { --pv-s: #fff; --pv-t: #1b1f27; --pv-b: #f6f7f9; --pv-l: rgba(20, 28, 45, .16); height: 17em; display: flex; align-items: center; justify-content: center; padding: 1em; overflow: hidden; border: 1px solid var(--borderPrimary); border-radius: var(--km-small); background: var(--pv-b); color: var(--pv-t); }
+#km-panel .km-pv[data-mode="dark"] { --pv-s: #181c24; --pv-t: #e8ebf1; --pv-b: #101319; --pv-l: rgba(255, 255, 255, .2); }
+#km-panel .km-pv[data-bg="gradient"] { background: linear-gradient(200deg, color-mix(in srgb, var(--pv-accent) 28%, var(--pv-b)), var(--pv-b) 60%); }
+#km-panel .km-pv[data-bg="image"] { background: var(--pv-image) center / cover; }
+#km-panel .km-pv[data-layout="left"] { justify-content: flex-start; }
+#km-panel .km-pv[data-layout="right"] { justify-content: flex-end; }
+#km-panel .km-pv-box { width: 11.5em; max-height: 100%; overflow: hidden; display: grid; gap: .45em; justify-items: center; padding: 1em; border-radius: calc(var(--km-radius) * .8); background: var(--pv-s); font-size: .85em; text-align: center; }
+#km-panel .km-pv[data-card="glass"] .km-pv-box { background: color-mix(in srgb, var(--pv-s) 62%, transparent); backdrop-filter: blur(10px); }
+#km-panel .km-pv[data-card="none"] .km-pv-box { background: none; }
+#km-panel .km-pv-box img { max-width: 100%; object-fit: contain; }
+#km-panel .km-pv-box p { margin: 0; font-size: .85em; opacity: .75; white-space: pre-line; overflow-wrap: anywhere; }
+#km-panel .km-pv-box i { width: 100%; height: 1.5em; border: 1px solid var(--pv-l); border-radius: 4px; }
+#km-panel .km-pv-box span { width: 100%; padding: .3em; border-radius: 4px; background: var(--pv-accent); color: var(--pv-on); }
 @media (prefers-reduced-motion: no-preference) { #km-panel section { animation: km-in .18s ease-out; } @keyframes km-in { from { transform: translateX(2em); opacity: 0; } } }
