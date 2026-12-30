@@ -31,7 +31,22 @@
     "Drives and folders": "Meghajtók és mappák", "Tick the drives or folders to share. Everything else stays hidden from everybody, including you.": "Pipáld ki a megosztandó meghajtókat vagy mappákat. Minden más rejtve marad mindenki elől, előled is.",
     "Shared now": "Most megosztva", "Nothing is shared yet.": "Még semmi nincs megosztva.", "{} free": "{} szabad", "read only": "csak olvasható", "no access": "nincs hozzáférés",
     "No drive is attached to KMShare.": "Nincs meghajtó a KMShare-hez csatolva.", "The access of the users within these is set at Users.": "Hogy ezen belül ki mihez fér hozzá, azt a Felhasználóknál állíthatod be.",
-    "Everything": "Minden", "There are no folders in it.": "Nincs benne mappa.",
+    "Everything": "Minden", "part of a drive": "egy meghajtó mappája",
+    "Share more drives or folders...": "További meghajtó vagy mappa megosztása...", "Only the shared folders are listed here.": "Itt csak a már megosztott mappák látszanak.",
+    "Two-step sign-in": "Kétlépcsős azonosítás", "Two-step sign-in is required": "Kétlépcsős azonosítás kötelező",
+    "Enter the 6-digit code of your authenticator app.": "Írd be a hitelesítő alkalmazásodban látható 6 számjegyű kódot.",
+    "Lost your phone? Enter one of your recovery codes here.": "Elveszett a telefonod? Ide az egyik tartalékkódodat is beírhatod.",
+    "Your account needs a second step besides the password. It takes a minute.": "A fiókodhoz a jelszó mellé egy második lépés is kell. Egy perc az egész.",
+    "1. Install an authenticator app on your phone (Google Authenticator, Aegis, 2FAS...).": "1. Telepíts egy hitelesítő alkalmazást a telefonodra (Google Authenticator, Aegis, 2FAS...).",
+    "2. Scan this code with it, or type the key in:": "2. Olvasd be vele ezt a kódot, vagy írd be a kulcsot:",
+    "3. Enter the 6-digit code that the app shows:": "3. Írd be az alkalmazásban megjelenő 6 számjegyű kódot:",
+    "Open in the authenticator app of this device": "Megnyitás az eszköz hitelesítő alkalmazásában", "Code": "Kód", "Next": "Tovább", "Cancel": "Mégse",
+    "Save your recovery codes": "Mentsd el a tartalékkódjaidat", "If you lose your phone, each of these lets you in once. They are not shown again.": "Ha elveszik a telefonod, ezekkel léphetsz be, mindegyikkel egyszer. Többször nem jelennek meg.",
+    "Copy": "Másolás", "Copied.": "Másolva.", "I have saved them": "Elmentettem", "Wrong code.": "Hibás kód.", "Too many wrong attempts, try again in 15 minutes.": "Túl sok hibás próbálkozás, próbáld újra 15 perc múlva.",
+    "Time is up, sign in again.": "Lejárt az idő, lépj be újra.", "It is on.": "Be van kapcsolva.", "It is off.": "Ki van kapcsolva.", "Unused recovery codes: {}": "Felhasználatlan tartalékkódok: {}",
+    "The administrator requires it for your account.": "Az adminisztrátor kötelezővé tette a fiókodhoz.", "Turn on": "Bekapcsolás", "Turn off": "Kikapcsolás", "Your password": "A jelszavad",
+    "Set up again (new phone, new recovery codes)": "Beállítás újra (új telefon, új tartalékkódok)", "You will have to sign in again.": "Utána újra be kell lépned.", "Wrong password.": "Hibás jelszó.",
+    "on": "bekapcsolva", "not set up yet": "még nincs beállítva", "off": "kikapcsolva", "Reset (lost phone)": "Visszaállítás (elveszett telefon)", "They can set it up again at the next sign-in.": "A következő belépéskor újra beállíthatja.", "There are no folders in it.": "Nincs benne mappa.",
     "Users": "Felhasználók", "New user": "Új felhasználó", "Edit": "Szerkesztés", "Back": "Vissza", "Create user": "Felhasználó létrehozása",
     "Delete user": "Felhasználó törlése", "Really delete? Click again.": "Biztosan törlöd? Kattints újra.",
     "The user's files are kept.": "A felhasználó fájljai megmaradnak.",
@@ -375,6 +390,109 @@
     try { return JSON.parse(text); } catch { return null; }
   };
 
+  const km = async (method, path, data) => {
+    const res = await fetch("/_km/" + path, { method, body: data && JSON.stringify(data), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
+    if (res.status === 401) location.assign("/login");
+    const text = await res.text();
+    let out = {};
+    try { out = JSON.parse(text); } catch { /* File Browser answers with plain text */ }
+    if (!res.ok) throw Object.assign(new Error(out.error || text.trim() || res.status), { status: res.status, data: out });
+    return out;
+  };
+
+  // ------------------------------------------------------------ two-step sign-in
+  const codeError = (e) => t(e.status === 403 ? "Wrong code." : e.status === 429 ? "Too many wrong attempts, try again in 15 minutes." : e.status === 410 ? "Time is up, sign in again." : e.message);
+  const codeInput = () => el("input", { class: "km-input km-otp", autocomplete: "one-time-code", autocapitalize: "off", spellcheck: false, maxLength: 20, ariaLabel: t("Code") });
+  // draws the second step into body and calls done(token) when it is complete
+  const secondStep = (body, msg, data, done) => {
+    const input = codeInput();
+    const next = el("button", { type: "submit", class: "km-btn km-main" }, t("Next"));
+    const show = (text, bad) => { msg.textContent = text; msg.classList.toggle("km-bad", !!bad); };
+    const form = el("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      next.disabled = true;
+      show("");
+      try {
+        const out = await km("POST", "2fa", { ticket: data.ticket, code: input.value });
+        if (out.recovery) recovery(out.recovery, () => done(out.token)); else done(out.token);
+      } catch (err) {
+        show(codeError(err), true);
+        input.select();
+        if (err.status === 410) setTimeout(() => location.assign("/login"), 2000);
+      }
+      next.disabled = false;
+    } });
+    const recovery = (codes, finish) => {
+      const list = el("pre", { class: "km-codes" }, codes.join("\n"));
+      body.replaceChildren(el("h3", {}, t("Save your recovery codes")), el("p", {}, t("If you lose your phone, each of these lets you in once. They are not shown again.")), list,
+        el("button", { type: "button", class: "km-btn", onclick: async () => {
+          try { await navigator.clipboard.writeText(codes.join("\n")); } catch { // no clipboard API without HTTPS
+            getSelection().selectAllChildren(list);
+            document.execCommand("copy");
+          }
+          show(t("Copied."));
+        } }, t("Copy")), el("p"), el("button", { type: "button", class: "km-btn km-main", onclick: finish }, t("I have saved them")));
+    };
+    if (data.step === "setup") {
+      form.append(el("p", {}, t("Your account needs a second step besides the password. It takes a minute.")),
+        el("p", {}, t("1. Install an authenticator app on your phone (Google Authenticator, Aegis, 2FAS...).")),
+        el("p", {}, t("2. Scan this code with it, or type the key in:")), el("img", { class: "km-qr", src: data.qr, alt: "QR" }),
+        el("code", { class: "km-key" }, data.secret.match(/.{1,4}/g).join(" ")),
+        el("a", { class: "km-link", href: data.uri }, t("Open in the authenticator app of this device")),
+        el("p", {}, t("3. Enter the 6-digit code that the app shows:")), input, next);
+    } else {
+      form.append(el("p", {}, t("Enter the 6-digit code of your authenticator app.")), input, next, el("small", {}, t("Lost your phone? Enter one of your recovery codes here.")));
+    }
+    body.replaceChildren(form);
+    input.focus();
+  };
+
+  // The sign-in form of File Browser knows only the password. When the server wants a second step (428), it is asked
+  // here, and the form gets its answer after that.
+  const plainFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const res = await plainFetch(input, init);
+    if (res.status !== 428 || !String(input?.url || input).endsWith("/api/login")) return res;
+    const data = await res.json();
+    return new Promise((resolve) => {
+      const body = el("div", { class: "km-body" }), msg = el("div", { class: "km-msg", role: "status" });
+      const box = el("div", { id: "km-panel", class: "km-center" }, el("section", { role: "dialog", ariaModal: "true", ariaLabel: t("Two-step sign-in") },
+        el("div", { class: "km-head" }, el("h2", {}, t("Two-step sign-in"))), body, msg,
+        el("button", { type: "button", class: "km-btn km-quiet", onclick: () => location.reload() }, t("Cancel"))));
+      document.body.append(box);
+      secondStep(body, msg, data, (token) => { box.remove(); resolve(new Response(token, { status: 200 })); });
+    });
+  };
+
+  const openFactor = async () => {
+    if (panel) return;
+    shell("Two-step sign-in", null, null);
+    const body = panel.querySelector(".km-body");
+    try {
+      const s = await km("GET", "2fa");
+      const pass = el("input", { class: "km-input", type: "password", autocomplete: "current-password", ariaLabel: t("Your password") });
+      if (!s.on) {
+        body.replaceChildren(el("p", {}, t("It is off.")), field("Your password", pass), el("button", { type: "button", class: "km-btn km-main", onclick: async () => {
+          say("");
+          try { await km("POST", "2fa/start", { password: pass.value }); } catch (e) {
+            if (e.status !== 428) return say(t(e.status === 403 ? "Wrong password." : e.message), true);
+            secondStep(body, panel.querySelector(".km-msg"), e.data, () => { close(); openFactor(); });
+          }
+        } }, t("Turn on")));
+        return;
+      }
+      const code = codeInput();
+      body.replaceChildren(el("p", {}, t("It is on.") + " " + t("Unused recovery codes: {}", s.recovery)),
+        s.required ? el("p", {}, t("The administrator requires it for your account.")) : "",
+        field("Your password", pass), field("Code", code),
+        el("button", { type: "button", class: "km-btn km-main", onclick: async () => {
+          try { await km("POST", "2fa/reset", { id: user().id, password: pass.value, code: code.value }); location.assign("/login"); } catch (e) {
+            say(e.status === 403 ? t(e.message === "wrong code" ? "Wrong code." : "Wrong password.") : codeError(e), true);
+          }
+        } }, t(s.required ? "Set up again (new phone, new recovery codes)" : "Turn off")), el("small", {}, t("You will have to sign in again.")));
+    } catch (e) { say(e.message, true); }
+  };
+
   // Folder access as rules (the last matching one wins): nothing, except the way to the folders and the folders themselves.
   const quote = (s) => s.replace(/[\\.+*?()|[\]{}^$]/g, "\\$&");
   const toRules = (folders) => {
@@ -445,13 +563,6 @@
     if (panel) return;
     shell("Drives and folders", null, leaveUser);
     const here = panel, body = panel.querySelector(".km-body");
-    const km = async (method, path, data) => {
-      const res = await fetch("/_km/" + path, { method, body: data && JSON.stringify(data), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
-      if (res.status === 401) location.assign("/login");
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(out.error || res.status);
-      return out;
-    };
     const size = (n) => { let u = 0; while (n >= 1024 && u < 4) { n /= 1024; u++; } return n.toFixed(n < 10 && u ? 1 : 0) + " " + ["B", "KB", "MB", "GB", "TB"][u]; };
     const rights = (d) => (!d.read ? t("no access") : !d.write ? t("read only") : "");
     try {
@@ -459,7 +570,7 @@
       if (panel !== here) return;
       const chosen = new Set(paths);
       const start = drives.map((d) => ({ name: d.path === "/" ? t("Everything") : d.path, path: d.path, icon: "storage", off: !d.read,
-        note: [t("{} free", size(d.free)) + " / " + size(d.total), rights(d)].filter(Boolean).join(" · ") }));
+        note: [t("{} free", size(d.free)) + " / " + size(d.total), d.part ? t("part of a drive") : "", rights(d)].filter(Boolean).join(" · ") }));
       const source = async (path) => (await km("GET", "folders?path=" + encodeURIComponent(path || "/"))).map((f) => ({ name: f.name, note: rights(f), off: !f.read }));
       const none = el("small", { hidden: chosen.size > 0 }, t("Nothing is shared yet."));
       const picker = folderPicker(chosen, () => { dirtyUser = true; none.hidden = chosen.size > 0; say(""); }, source, start);
@@ -485,17 +596,18 @@
     dirtyUser = false;
     const here = panel, body = panel.querySelector(".km-body");
     try {
-      const [users, settings] = await Promise.all([fb("GET", "users"), fb("GET", "settings")]);
+      const [users, settings, second] = await Promise.all([fb("GET", "users"), fb("GET", "settings"), km("GET", "2fa")]);
       if (panel !== here) return;
       const names = users.map((u) => u.username.toLowerCase());
       body.replaceChildren(
-        el("button", { type: "button", class: "km-btn km-main", onclick: () => editUser(null, settings, names) }, t("New user")),
+        el("button", { type: "button", class: "km-btn km-main", onclick: () => editUser(null, settings, names, second) }, t("New user")),
         el("div", { class: "km-users" }, ...users.map((u) => {
           const folders = u.perm.admin ? null : fromUser(u);
           const what = u.perm.admin ? t("Administrator") : PRESETS.find(([, p]) => PERMS.every(([k]) => u.perm[k] === p.includes(k)))?.[0];
           const text = [u.perm.admin ? what : what ? t(what) : PERMS.filter(([k]) => u.perm[k]).map(([, l]) => t(l)).join(", ") || t("Folder names only"),
-            folders === null ? t("All folders") : (folders || [u.scope]).join(", ")].join(" · ");
-          return el("button", { type: "button", class: "km-user", title: t("Edit"), onclick: () => editUser(u, settings, names) },
+            folders === null ? t("All folders") : (folders || [u.scope]).join(", "),
+            t("Two-step sign-in") + ": " + t(second.users[u.id] ? "on" : second.optional[u.id] ? "off" : "not set up yet")].join(" · ");
+          return el("button", { type: "button", class: "km-user", title: t("Edit"), onclick: () => editUser(u, settings, names, second) },
             icon(u.perm.admin ? "admin_panel_settings" : "person"),
             el("span", {}, el("b", {}, u.username + (u.id === user()?.id ? " " + t("(you)") : "")), el("small", {}, text)), icon("chevron_right"));
         })));
@@ -503,7 +615,9 @@
     } catch (e) { say(e.message, true); }
   };
 
-  const editUser = (old, settings, names) => {
+  const editUser = (old, settings, names, second) => {
+    const wasRequired = !old || !second.optional[old.id];
+    let required = wasRequired;
     const body = panel.querySelector(".km-body");
     const self = old?.id === user()?.id;
     const min = settings.minimumPasswordLength;
@@ -542,7 +656,11 @@
         where.replaceChildren(seg("Accessible folders", [["all", "All folders"], ["some", "Only the selected folders"]], all ? "all" : "some",
           (x) => { all = x === "all"; foldersTouched = true; touch(); drawWhere(); }));
         if (before === undefined && !foldersTouched) where.append(el("small", {}, t("This user has custom rules. They are kept until you change the folders.")));
-        else if (!all) where.append(folderPicker(chosen, () => { foldersTouched = true; touch(); }));
+        else if (!all) {
+          where.append(folderPicker(chosen, () => { foldersTouched = true; touch(); }), el("div", { class: "km-field" },
+            el("small", {}, t("Only the shared folders are listed here.")),
+            el("button", { type: "button", class: "km-btn", onclick: () => { close(); if (!panel) openDrives(); } }, t("Share more drives or folders..."))));
+        }
       };
       drawWhere();
       rights.append(field("Quick choice", el("div", { class: "km-row" }, ...PRESETS.map(([label, on]) => el("button", { type: "button", class: "km-btn", onclick: () => {
@@ -553,7 +671,7 @@
     };
     drawRights();
 
-    const explain = (e) => /current password/i.test(e.message) ? t("Your own password is wrong.") : e.message;
+    const explain = (e) => /current password/i.test(e.message) || e.status === 403 ? t("Your own password is wrong.") : e.message;
     const confirmed = () => { if (mine.value) return true; say(t("Enter your own password to confirm."), true); mine.focus(); return false; };
     const submit = async () => {
       const username = name.value.trim();
@@ -570,7 +688,13 @@
       else if (!perm.admin && foldersTouched) Object.assign(data, { scope: "/", rules: all ? [] : toRules(folders) });
       save.disabled = true;
       try {
+        const pwd = mine.value;
+        if (old && required !== wasRequired) await km("PUT", "2fa/required", { id: old.id, required, password: pwd });
         await fb(old ? "PUT" : "POST", old ? "users/" + old.id : "users", { what: "user", which: old ? ["all"] : [], current_password: mine.value, data });
+        if (!old && !required) {
+          const made = (await fb("GET", "users")).find((u) => u.username === username);
+          await km("PUT", "2fa/required", { id: made.id, required, password: pwd });
+        }
         await listUsers(t("Saved."));
       } catch (e) { say(t("Saving failed: {}", explain(e)), true); }
       save.disabled = false;
@@ -590,7 +714,12 @@
         el("small", {}, t("At least {} characters", min))),
       el("div", { class: "km-field km-checks" },
         check("Can do everything and manage the users", perm.admin, (e) => { perm.admin = e.target.checked; touch(); drawRights(); }, self || old?.id === 1),
-        check("Change the own password", !lock, (e) => { lock = !e.target.checked; touch(); })),
+        check("Change the own password", !lock, (e) => { lock = !e.target.checked; touch(); }),
+        check("Two-step sign-in is required", required, (e) => { required = e.target.checked; touch(); }),
+        old && second.users[old.id] && !self ? el("button", { type: "button", class: "km-btn", onclick: async () => {
+          if (!confirmed()) return;
+          try { await km("POST", "2fa/reset", { id: old.id, password: mine.value }); await listUsers(t("They can set it up again at the next sign-in.")); } catch (e) { say(explain(e), true); }
+        } }, t("Reset (lost phone)")) : null),
       rights, field("Your own password (confirmation)", mine), save, ...(remove ? [remove] : []));
     body.scrollTop = 0;
     say("");
@@ -610,6 +739,7 @@
         me.perm?.share ? button("km-shares", "share", "Shares", () => location.assign("/settings/shares")) : null,
         me.perm?.admin ? button("km-drives", "storage", "Drives and folders", openDrives) : null,
         me.perm?.admin ? button("km-users", "group", "Users", openUsers) : null,
+        button("km-factor", "phonelink_lock", "Two-step sign-in", openFactor),
         button("km-open", "palette", "Personalize", open));
       box.dataset.lang = root.lang;
       nav.insertBefore(box, nav.querySelector(":scope > .credits"));

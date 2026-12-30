@@ -4,7 +4,7 @@ services:
     build:
       context: .
       args:
-        VERSION: "1.2.0"
+        VERSION: "1.3.0"
     container_name: kmshare
     restart: unless-stopped
     ports:
@@ -25,6 +25,8 @@ services:
       # rslave: drives that are plugged in later appear as well
       - "${KMSHARE_DRIVES:-/mnt}:/srv/mnt:rslave"
       - "/media:/srv/media:rslave"
+      # the personal folders on the system drive; the hidden ones (.ssh, .config...) are never served
+      - "/home:/srv/home:rslave"
       - "${KMSHARE_CONFIG:-./config}:/config"
     read_only: true
     tmpfs:

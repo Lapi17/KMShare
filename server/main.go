@@ -83,8 +83,15 @@ func main() {
 		if err == nil {
 			fmt.Println("Password changed.")
 		}
+	case args[0] == "reset-2fa" && len(args) == 2: // works while the server is running
+		if err = dropPrivileges(o); err == nil {
+			err = (&factorStore{file: filepath.Join(o.config, "twofactor.json")}).resetName(args[1])
+		}
+		if err == nil {
+			fmt.Println("Done, it can be set up again at the next sign-in.")
+		}
 	default:
-		err = errors.New("usage: kmshare [serve | health | version | passwd <user> <new password>]")
+		err = errors.New("usage: kmshare [serve | health | version | passwd <user> <new password> | reset-2fa <user>]")
 	}
 	if err != nil {
 		log.Fatal("KMShare: ", err)

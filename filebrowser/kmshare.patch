@@ -8154,10 +8154,10 @@ index 57efa12..8c9106b 100644
  		if status >= 400 || err != nil {
 diff --git a/http/kmshare.go b/http/kmshare.go
 new file mode 100644
-index 0000000..5d21272
+index 0000000..f9c06a4
 --- /dev/null
 +++ b/http/kmshare.go
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,124 @@
 +package fbhttp
 +
 +import (
@@ -8174,6 +8174,22 @@ index 0000000..5d21272
 +	All     bool     `json:"all"`
 +	Paths   []string `json:"paths"`
 +	Private []string `json:"private"` // never served, even inside the chosen folders
++	Homes   []string `json:"homes"`   // folders of home folders: <home>/<user>/.<name> (keys, passwords) is never served
++}
++
++// home returns the part of path below a folder of home folders ("anna/.ssh/x").
++func (g *gate) home(path string) string {
++	for _, h := range g.Homes {
++		if rest, ok := strings.CutPrefix(path, h+"/"); ok {
++			return rest
++		}
++	}
++	return ""
++}
++
++func (g *gate) secret(path string) bool {
++	parts := strings.Split(g.home(path), "/")
++	return strings.HasPrefix(parts[0], ".") || len(parts) > 1 && strings.HasPrefix(parts[1], ".")
 +}
 +
 +// loadGate returns nil if KMShare does not use the feature. A damaged file closes everything.
@@ -8200,6 +8216,9 @@ index 0000000..5d21272
 +
 +// inside reports whether path is one of the chosen folders or is in one of them.
 +func (g *gate) inside(path string) bool {
++	if g.secret(path) {
++		return false
++	}
 +	for _, p := range g.Private {
 +		if under(path, p) {
 +			return false
@@ -8235,8 +8254,16 @@ index 0000000..5d21272
 +
 +// fixed reports whether the folder must stay where it is: the chosen folders, the private ones and the way to them.
 +func (g *gate) fixed(path string) bool {
-+	if g.leads(path, g.Paths) || g.leads(path, g.Private) {
++	if g.leads(path, g.Paths) || g.leads(path, g.Private) || g.leads(path, g.Homes) {
 +		return true
++	}
++	if rest := g.home(path); rest != "" && !strings.Contains(rest, "/") {
++		return true // a home folder, with the keys in it
++	}
++	for _, h := range g.Homes {
++		if h == path {
++			return true
++		}
 +	}
 +	for _, p := range g.Paths {
 +		if p == path {
@@ -8257,10 +8284,10 @@ index 0000000..5d21272
 +}
 diff --git a/http/kmshare_test.go b/http/kmshare_test.go
 new file mode 100644
-index 0000000..6c75f1d
+index 0000000..a7fe078
 --- /dev/null
 +++ b/http/kmshare_test.go
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,106 @@
 +package fbhttp
 +
 +import (
@@ -8350,6 +8377,21 @@ index 0000000..6c75f1d
 +	t.Setenv("KMSHARE_GATE", filepath.Join(root, "missing"))
 +	if g := loadGate(); g == nil || g.allows("/mnt") || g.inside("/") {
 +		t.Error("a missing file has to close everything")
++	}
++}
++
++func TestGateHomes(t *testing.T) {
++	g := &gate{Paths: []string{"/home", "/x"}, Homes: []string{"/home"}}
++	for path, want := range map[string]bool{"/home": true, "/home/anna": true, "/home/anna/docs/.hidden": true, "/x/a/.b": true,
++		"/home/anna/.ssh": false, "/home/anna/.ssh/id": false, "/home/.keys/a": false, "/home/anna/.bashrc": false} {
++		if g.allows(path) != want {
++			t.Error(path)
++		}
++	}
++	for path, want := range map[string]bool{"/home": true, "/home/anna": true, "/home/anna/docs": false} {
++		if g.fixed(path) != want {
++			t.Error("fixed", path)
++		}
 +	}
 +}
 diff --git a/http/raw.go b/http/raw.go

@@ -24,6 +24,26 @@ type gate struct {
 	All     bool     `json:"all"`
 	Paths   []string `json:"paths"`
 	Private []string `json:"private"`
+	Homes   []string `json:"homes"` // <home>/<user>/.<name> holds keys and passwords, it is never served
+}
+
+// homeFolder is where docker-compose.yml attaches /home of the machine.
+const homeFolder = "/home"
+
+// closed reports whether the folder may never be shared.
+func (g gate) closed(p string) bool {
+	for _, private := range g.Private {
+		if within(p, private) {
+			return true
+		}
+	}
+	for _, h := range g.Homes {
+		if rest, ok := strings.CutPrefix(p, h+"/"); ok {
+			parts := strings.Split(rest, "/")
+			return strings.HasPrefix(parts[0], ".") || len(parts) > 1 && strings.HasPrefix(parts[1], ".")
+		}
+	}
+	return false
 }
 
 type gateStore struct {
@@ -105,6 +125,7 @@ func openGate(root, config string) (*gateStore, error) {
 		}
 	}
 	s.cur.Private = privatePaths(list, root, config)
+	s.cur.Homes = []string{homeFolder}
 	return s, s.save(s.cur)
 }
 
@@ -143,10 +164,8 @@ func (s *gateStore) real(p string) (string, error) {
 	if info, err := os.Stat(full); err != nil || !info.IsDir() {
 		return "", bad
 	}
-	for _, private := range s.get().Private {
-		if within(p, private) {
-			return "", bad
-		}
+	if s.get().closed(p) {
+		return "", bad
 	}
 	return full, nil
 }
@@ -174,10 +193,11 @@ func (s *gateStore) choose(paths []string) error {
 	slices.Sort(keep)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.save(gate{All: slices.Contains(keep, "/"), Paths: slices.Compact(keep), Private: s.cur.Private})
+	return s.save(gate{All: slices.Contains(keep, "/"), Paths: slices.Compact(keep), Private: s.cur.Private, Homes: s.cur.Homes})
 }
 
 type drive struct {
+	Part  bool   `json:"part"` // only a folder of the drive is attached
 	Path  string `json:"path"`
 	Total uint64 `json:"total"`
 	Free  uint64 `json:"free"`
@@ -200,10 +220,11 @@ const (
 
 // drives lists what is mounted under the root. A folder that only holds other mounts (/mnt) is not a drive.
 func (s *gateStore) drives() []drive {
-	targets := []string{}
+	targets, part := []string{}, map[string]bool{}
 	for _, m := range mounts() {
 		if within(m.target, s.root) {
 			targets = append(targets, m.target)
+			part[m.target] = m.source != "/"
 		}
 	}
 	slices.Sort(targets)
@@ -221,7 +242,7 @@ func (s *gateStore) drives() []drive {
 		if holder || empty { // empty: /media without a drive
 			continue
 		}
-		d := drive{Path: path.Join("/", strings.TrimPrefix(t, s.root)), Read: access(t, canRead), Write: access(t, canWrite)}
+		d := drive{Path: path.Join("/", strings.TrimPrefix(t, s.root)), Part: part[t], Read: access(t, canRead), Write: access(t, canWrite)}
 		var st syscall.Statfs_t
 		if syscall.Statfs(t, &st) == nil {
 			d.Total, d.Free = st.Blocks*uint64(st.Bsize), st.Bavail*uint64(st.Bsize)
@@ -246,7 +267,7 @@ func (s *gateStore) folders(p string) ([]folder, error) {
 	out := []folder{}
 	for _, e := range entries {
 		sub := filepath.Join(full, e.Name())
-		if !e.IsDir() || slices.ContainsFunc(s.get().Private, func(x string) bool { return x == path.Join(p, e.Name()) }) {
+		if !e.IsDir() || s.get().closed(path.Join(p, e.Name())) {
 			continue
 		}
 		out = append(out, folder{Name: e.Name(), Read: access(sub, canRead), Write: access(sub, canWrite)})

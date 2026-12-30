@@ -1,11 +1,13 @@
 """Browser test of "Drives and folders". Usage: drives_e2e.py <url> <admin password> <screenshot folder>
-Expects a fresh container with /srv/KMShare/f.txt, /srv/mnt/a/{Filmek/f.txt,Titkos/f.txt}, /srv/mnt/b/f.txt and the settings in /srv/mnt/a/conf; language: hu."""
+Expects a fresh container with /srv/KMShare/f.txt, /srv/mnt/a/{Filmek/f.txt,Titkos/f.txt}, /srv/mnt/b/f.txt,
+/srv/home/anna/{f.txt,.ssh/f.txt} and the settings in /srv/mnt/a/conf; language: hu."""
 import json
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import twostep
 from playwright.sync_api import sync_playwright
 
 URL, PW, SHOTS = sys.argv[1:4]
@@ -27,7 +29,7 @@ def api(method, path, token="", body=None):
         return e.code, e.read().decode("utf-8", "replace")
 
 
-t = api("POST", "/api/login", body=json.dumps({"username": "admin", "password": PW}))[1]
+t = twostep.token(api, "admin", PW)
 code = lambda path, tok=None: api("GET", path, tok or t)[0]
 names = lambda path, tok=None: sorted(i["name"] for i in json.loads(api("GET", path, tok or t)[1]).get("items", []))
 ok("only the default folder at first", names("/api/resources/") == ["KMShare"] and code("/api/raw/mnt/b/f.txt") == 403, names("/api/resources/"))
@@ -36,15 +38,11 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path="/usr/bin/google-chrome")
     page = b.new_context(locale="hu-HU", viewport={"width": 1280, "height": 800}).new_page()
     page.on("pageerror", lambda e: errors.append(str(e)) or print("JS ERROR", e))
-    page.goto(URL + "/login")
-    page.fill("#login input[type=text]", "admin")
-    page.fill("#login input[type=password]", PW)
-    page.click("#login input[type=submit]")
-    page.wait_for_selector("#listing")
+    twostep.login(page, URL, "admin", PW)
     page.click("#km-drives")
     page.wait_for_selector(".km-dir")
     drives = page.locator(".km-tree > .km-dir label > span").evaluate_all("e => e.map(x => x.firstChild.textContent)")
-    ok("drives", drives == ["/KMShare", "/mnt/a", "/mnt/b"], drives)
+    ok("drives", drives == ["/KMShare", "/home", "/mnt/a", "/mnt/b"], drives)
     page.locator(".km-dir", has_text="/mnt/a").locator(".km-more").click()
     page.get_by_text("Filmek", exact=True).wait_for()
     ok("the settings are not offered", page.locator(".km-tree").get_by_text("conf", exact=True).count() == 0)
@@ -81,13 +79,25 @@ with sync_playwright() as p:
     d = json.loads(api("GET", "/api/settings", t)[1])["defaults"]
     d.update(username="bela", password="BelaJelszo1234", scope="/", rules=[], commands=[])
     ok("user", api("POST", "/api/users", t, json.dumps({"what": "user", "which": [], "current_password": PW, "data": d}))[0] == 201)
-    u = api("POST", "/api/login", body=json.dumps({"username": "bela", "password": "BelaJelszo1234"}))[1]
+    u = twostep.token(api, "bela", "BelaJelszo1234")
     ok("user cannot choose", api("GET", "/_km/drives", u)[0] == 403 and api("PUT", "/_km/drives", u, '{"paths":[]}')[0] == 403)
     ok("choice", api("PUT", "/_km/drives", t, '{"paths":["/mnt/b"]}')[0] == 200)
     ok("takes effect at once, also for users and links", code("/api/raw/mnt/b/f.txt", u) == 200 and code("/api/raw/mnt/a/Filmek/f.txt", u) == 403
        and api("GET", "/api/public/share/" + h)[0] == 403 and names("/api/resources/", u) == ["mnt"])
     for bad in ('{"paths":["/"]}', '{"paths":["/mnt/a/conf"]}', '{"paths":["/mnt/../etc"]}', '{"paths":["/nincs"]}', "{}"):
         ok("refused " + bad, api("PUT", "/_km/drives", t, bad)[0] == 400)
+    ok("home", api("PUT", "/_km/drives", t, '{"paths":["/home","/mnt/a"]}')[0] == 200 and code("/api/raw/home/anna/f.txt") == 200)
+    ok("the keys stay closed", code("/api/raw/home/anna/.ssh/f.txt") == 403 and names("/api/resources/home/anna/") == ["f.txt"]
+       and api("DELETE", "/api/resources/home/anna", t)[0] == 403)
+    ok("two-step secrets stay closed", code("/api/raw/mnt/a/conf/twofactor.json") == 403)
+    page.goto(URL + "/files/")
+    page.click("#km-users")
+    page.locator(".km-user", has_text="bela").click()
+    page.get_by_text("Csak a kiválasztott mappák").click()
+    page.on("dialog", lambda d: d.accept())
+    page.get_by_text("További meghajtó vagy mappa megosztása...").click()
+    page.locator(".km-tree").get_by_text("/mnt/b").wait_for()
+    ok("drives from the user editor", True)
     b.close()
 print("FAILED:" if errors else "ALL OK", *errors)
 sys.exit(bool(errors))

@@ -187,6 +187,16 @@ html .share canvas, html .share svg { background: #fff; padding: 8px; border-rad
 #km-panel .km-dir label > i { color: var(--km-accent); font-size: 1.3em; }
 #km-panel .km-more { border: 0; background: none; color: var(--textPrimary); padding: 0; cursor: pointer; display: flex; }
 #km-panel .km-more[aria-expanded="true"] i { transform: rotate(90deg); }
+#km-panel.km-center { display: flex; overflow-y: auto; padding: 1em; background: rgba(10, 13, 20, .5); }
+#km-panel.km-center section { position: static; margin: auto; width: min(25em, 100%); border-radius: calc(var(--km-radius) * 1.3); padding-bottom: .8em; }
+#km-panel.km-center .km-body { overflow: visible; }
+#km-panel form { display: grid; gap: .7em; }
+#km-panel form p { margin: 0; font-size: .92em; }
+#km-panel .km-otp { font-size: 1.4em; text-align: center; letter-spacing: .12em; }
+#km-panel .km-qr { justify-self: center; width: 13em; image-rendering: pixelated; border-radius: 8px; background: #fff; }
+#km-panel .km-key { text-align: center; font-size: .85em; overflow-wrap: anywhere; user-select: all; }
+#km-panel .km-link { justify-self: center; color: var(--km-link); font-size: .85em; }
+#km-panel .km-codes { display: block; columns: 2; margin: .8em 0; padding: .9em; border-radius: var(--km-small); background: var(--hover); font: 1em/1.8 ui-monospace, Menlo, Consolas, monospace; text-align: center; }
 #km-panel .km-tree.km-tall { max-height: 52vh; margin-bottom: .4em; }
 #km-panel .km-dir label > span small { margin: 0; }
 #km-panel .km-off { opacity: .55; }

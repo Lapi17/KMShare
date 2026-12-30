@@ -1,3 +1,5 @@
 .env
 files/
 config/
+docker-compose.override.yml
+__pycache__/

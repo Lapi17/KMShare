@@ -11,6 +11,8 @@ personalization and security fixes. The interface is available in English and Hu
 - **Sharing** - links with an optional password and expiry, QR code
 - **Users** - the first user is the administrator, who adds the others and decides what each of them may do
   (read, upload, edit, rename, delete, share) and where (**all folders** or **only the selected ones**)
+- **Two-step sign-in** - codes of an authenticator app besides the password, computed on your own server; required for everybody
+  unless the administrator makes an exception for a user
 - **Personalize** - theme, accent color, background, rounding, text size, spacing and font, for yourself or for everyone;
   the administrator can also set the name, logo, wallpaper and custom CSS
 - **Sign-in page** - its own logo, title, welcome text, color, theme, background image, position and box style, with a preview
@@ -36,7 +38,7 @@ It is also in the app catalog of [LapiOS](https://github.com/Lapi17/LapiOS-Linux
 | --- | --- | --- |
 | `KMSHARE_PORT` | web port | `8810` |
 | `KMSHARE_FILES`, `KMSHARE_CONFIG` | the shared folder and the settings folder | `./files`, `./config` |
-| `KMSHARE_DRIVES` | where the drives are mounted on the machine (`/media` is always included) | `/mnt` |
+| `KMSHARE_DRIVES` | where the drives are mounted on the machine (`/media` and `/home` are always included) | `/mnt` |
 | `PUID`, `PGID` | the owner of the files | `1000` |
 | `KMSHARE_NAME`, `KMSHARE_LOCALE` | name and language (`en`, `hu`, ...), first start only | `KMShare`, `en` |
 | `KMSHARE_ADMIN_USER`, `KMSHARE_ADMIN_PASSWORD` | first user, first start only; at least 12 characters | `admin`, generated |
@@ -44,13 +46,17 @@ It is also in the app catalog of [LapiOS](https://github.com/Lapi17/LapiOS-Linux
 
 ### Drives
 
-`docker-compose.yml` attaches `/mnt` and `/media`, but nothing on them is served until the administrator ticks it at **Drives and folders**.
-The choice applies at once to every user and share link. The settings folder of KMShare is never served, even if its whole drive is.
-KMShare works as `PUID:PGID`, so it can only open and change what that user can. Another place can be attached as `/some/folder:/srv/name`.
+`docker-compose.yml` attaches `/mnt`, `/media` and `/home`, but nothing on them is served until the administrator ticks it at **Drives and folders**.
+The choice applies at once to every user and share link. The settings folder of KMShare and the hidden folders
+of the users (`/home/*/.ssh`, `.config`...) are never served, even if everything around them is.
+KMShare works as `PUID:PGID`, so it can only open and change what that user can. Another place can be attached as `/some/folder:/srv/name`,
+best in a `docker-compose.override.yml`.
 If a folder is mounted directly at `/srv` (the way before 1.2), all of it is shared at first. When moving from that to the new
 `docker-compose.yml`, the old folder becomes `KMShare` in the root: old share links and folder rights have to be set again.
 
 Update: `docker compose pull && docker compose up -d`. Backup: the `config` folder.
+
+Lost phone: use a recovery code, ask an administrator (Users > the user > Reset), or run `docker compose exec kmshare kmshare reset-2fa admin`.
 
 Forgotten password: `docker compose stop && docker compose run --rm kmshare passwd admin 'NewPassword123' && docker compose up -d`
 
@@ -72,6 +78,8 @@ and would show a new file of the same name (delete unused links in Settings > Sh
 
 Good to know:
 
+- Two-step sign-in is TOTP (RFC 6238): the clock of the server has to be right. The keys are in `config/twofactor.json`, so protect the backups of
+  `config`. Share links do not need it; give them a password if necessary. Upgrading from before 1.3 signs everybody out once.
 - KMShare itself speaks HTTP. At home or over a VPN that is fine; on the internet use an HTTPS reverse proxy (and `KMSHARE_TRUST_PROXY=true`).
 - Leave "Allow users to signup" off, or set a default folder first: new users would see everything.
 - The global rules in the settings are overridden inside the folders selected for a user.
@@ -79,7 +87,7 @@ Good to know:
 
 ## Development
 
-`server/` is a small Go program without dependencies: it starts File Browser on a private socket and adds the interface (`server/web`).
+`server/` is a small Go program (its only dependency draws the QR code): it starts File Browser on a private socket and adds the interface (`server/web`).
 `filebrowser/kmshare.patch` holds the changes to File Browser. `docker build .` runs the unit tests of both; `tests/e2e.py` and `tests/drives_e2e.py` are browser tests (Playwright).
 
 License: Apache 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -26,6 +26,7 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} go build -trimpat
     -X github.com/filebrowser/filebrowser/v2/version.Version=2.63.23 -X github.com/filebrowser/filebrowser/v2/version.CommitSHA=e8a388f8-kmshare" .
 WORKDIR /src
 COPY server/ .
+RUN go mod verify
 RUN go vet ./... && go test ./...
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o /out/kmshare .
 

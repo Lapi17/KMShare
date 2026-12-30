@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import twostep
 from playwright.sync_api import sync_playwright
 
 URL, PW, SHOTS = sys.argv[1:4]
@@ -33,15 +34,11 @@ def api(method, path, token="", body=None, head=None):
 
 
 def token(user, pw):
-    return api("POST", "/api/login", body=json.dumps({"username": user, "password": pw}))[1]
+    return twostep.token(api, user, pw)
 
 
-def login(page, user, pw):
-    page.goto(URL + "/login")
-    page.fill("#login input[type=text]", user)
-    page.fill("#login input[type=password]", pw)
-    page.click("#login input[type=submit]")
-    page.wait_for_selector("#listing")
+def login(page, user, pw, shot=None):
+    twostep.login(page, URL, user, pw, shot)
 
 
 with sync_playwright() as p:
@@ -57,9 +54,9 @@ with sync_playwright() as p:
     page.wait_for_selector("#login")
     ok("title", page.title() == "KMShare" or "KMShare" in page.title(), page.title())
     shot("1-login")
-    login(page, "admin", PW)
+    login(page, "admin", PW, SHOTS + "/13-twostep.png")
     page.wait_for_selector("#km-open")
-    ok("sidebar buttons", page.locator("#km-nav button").count() == 4)
+    ok("sidebar buttons", page.locator("#km-nav button").count() == 5)
     shot("2-files")
 
     # folder and upload as the first administrator, through the interface
@@ -280,6 +277,26 @@ with sync_playwright() as p:
     mob.wait_for_selector(".km-user")
     mob.wait_for_timeout(300)
     mob.screenshot(path=SHOTS + "/9-mobile-users.png")
+
+    # two-step sign-in: the administrator decides for whom it is required
+    raw = lambda: api("POST", "/api/login", body=json.dumps({"username": "anna", "password": "AnnaJelszo5678"}))
+    ok("password alone is not enough", raw()[0] == 428 and "eyJ" not in raw()[1])
+    ok("nor with another method", api("PUT", "/api/login", body=json.dumps({"username": "admin", "password": PW}))[0] == 405)
+    for box, button, expect in ((False, "Mentés", "code"), (False, "Visszaállítás (elveszett telefon)", None), (True, "Mentés", "setup")):
+        page.goto(URL + "/files/")
+        page.click("#km-users")
+        page.locator(".km-user", has_text="anna").click()
+        form.get_by_label("Kétlépcsős azonosítás kötelező").set_checked(box)
+        form.locator("input[autocomplete=current-password]").fill(PW)
+        form.get_by_text(button, exact=True).click()
+        page.locator(".km-user", has_text="anna").wait_for()
+        r = raw()
+        ok(f"required={box}, {button}: {expect}", r[0] == 200 if expect is None else json.loads(r[1])["step"] == expect, r)
+    page.screenshot(path=SHOTS + "/14-users.png")
+    page.keyboard.press("Escape")
+    page.click("#km-factor")
+    page.get_by_text("Be van kapcsolva.").wait_for()
+    page.keyboard.press("Escape")
 
     page.click("#km-users")
     page.locator(".km-user", has_text="anna").click()

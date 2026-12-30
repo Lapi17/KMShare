@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -42,6 +43,8 @@ type app struct {
 	limit   *limiter
 	ended   *endedSessions
 	gate    *gateStore
+	factors *factorStore
+	tickets tickets
 	mux     *http.ServeMux
 }
 
@@ -54,6 +57,10 @@ func newApp(o options) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	factors, err := openFactors(o.config, ended)
+	if err != nil {
+		return nil, err
+	}
 	gate, err := openGate(o.root, o.config)
 	if err != nil {
 		return nil, err
@@ -62,7 +69,7 @@ func newApp(o options) (*app, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", o.socket)
 	}
 	tr := &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, DisableCompression: true}
-	a := &app{o: o, look: store, limit: newLimiter(tryWindow), ended: ended, gate: gate, mux: http.NewServeMux(),
+	a := &app{o: o, look: store, limit: newLimiter(tryWindow), ended: ended, gate: gate, factors: factors, mux: http.NewServeMux(),
 		backend: &http.Client{Transport: tr, Timeout: 10 * time.Second}}
 	a.proxy = &httputil.ReverseProxy{
 		Transport:     tr,
@@ -93,6 +100,11 @@ func newApp(o options) (*app, error) {
 	})
 	// the syntax highlighting of the editor (File Browser would load it from a public CDN)
 	a.mux.Handle("GET /_km/ace/", http.StripPrefix("/_km/ace/", http.FileServerFS(filesOnly{os.DirFS(o.ace)})))
+	a.mux.HandleFunc("POST /_km/2fa", a.postCode)
+	a.mux.HandleFunc("GET /_km/2fa", a.signedIn(a.getFactor))
+	a.mux.HandleFunc("POST /_km/2fa/start", a.signedIn(a.startFactor))
+	a.mux.HandleFunc("POST /_km/2fa/reset", a.signedIn(a.resetFactor))
+	a.mux.HandleFunc("PUT /_km/2fa/required", a.signedIn(a.requireFactor))
 	a.mux.HandleFunc("GET /_km/drives", a.admin(a.getDrives))
 	a.mux.HandleFunc("PUT /_km/drives", a.admin(a.putDrives))
 	a.mux.HandleFunc("GET /_km/folders", a.admin(a.getFolders))
@@ -114,6 +126,9 @@ func newApp(o options) (*app, error) {
 	a.mux.HandleFunc("GET /static/img/logo.svg", a.logo)
 	a.mux.HandleFunc("GET /static/img/icons/{name}", a.icon)
 	a.mux.HandleFunc("POST /api/login", a.login)
+	a.mux.HandleFunc("/api/login", func(w http.ResponseWriter, _ *http.Request) { // File Browser would accept any method
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	})
 	a.mux.HandleFunc("GET /api/public/", a.public)
 	a.mux.Handle("/", a.proxy)
 	return a, nil
@@ -156,6 +171,11 @@ const (
 func (a *app) harden(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	switch {
+	case path.Clean("/"+p) == "/api/login":
+		// only a.login may ask for a token, everything else would go around the second step
+		http.NotFound(w, r)
+		return false
+
 	case strings.HasPrefix(p, "/api/command"):
 		// GHSA-39cx-23x9-5c8p: memory exhaustion; running commands is disabled anyway
 		http.NotFound(w, r)
@@ -520,9 +540,13 @@ func (s *statusWriter) WriteHeader(code int) {
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+func (a *app) limitKeys(addr, target string) (key, addrKey string) {
+	addrKey = limitAddr(addr)
+	return fmt.Sprintf("%s|%x", addrKey, sha256.Sum256([]byte(target))), addrKey // the size must not depend on the client
+}
+
 func (a *app) guarded(w http.ResponseWriter, r *http.Request, target string, wrong int) {
-	addr := limitAddr(a.clientAddr(r))
-	key := fmt.Sprintf("%s|%x", addr, sha256.Sum256([]byte(target))) // the size of the key must not depend on the client
+	key, addr := a.limitKeys(a.clientAddr(r), target)
 	if a.limit.blocked(key, userTries) || a.limit.blocked(addr, addrTries) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(tryWindow.Seconds())))
 		http.Error(w, "Too many wrong passwords. Try again in 15 minutes.", http.StatusTooManyRequests)
@@ -537,18 +561,6 @@ func (a *app) guarded(w http.ResponseWriter, r *http.Request, target string, wro
 	case s.code == 0 || s.code < 300:
 		a.limit.reset(key)
 	}
-}
-
-func (a *app) login(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	if err != nil {
-		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
-		return
-	}
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	var cred struct{ Username string }
-	json.Unmarshal(body, &cred)
-	a.guarded(w, r, "login:"+cred.Username, http.StatusForbidden)
 }
 
 func (a *app) public(w http.ResponseWriter, r *http.Request) {

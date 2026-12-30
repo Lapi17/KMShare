@@ -42,9 +42,13 @@ func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 		json.NewEncoder(w).Encode(settings)
 	})
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
-		if b, _ := io.ReadAll(r.Body); !strings.Contains(string(b), "good") {
+		var in struct{ Username, Password string }
+		json.NewDecoder(r.Body).Decode(&in)
+		if in.Password != "good" {
 			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		io.WriteString(w, testToken(int(in.Username[0]-'a')+1, in.Username))
 	})
 	mux.HandleFunc("/api/public/share/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Share-Password") != "good" {
@@ -52,6 +56,10 @@ func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 		}
 	})
 	mux.HandleFunc("/api/users/", func(w http.ResponseWriter, r *http.Request) {
+		if id, name := tokenUser(r.Header.Get("X-Auth")); r.Method == http.MethodGet && name != "" {
+			fmt.Fprintf(w, `{"id":%d,"username":%q,"perm":{"admin":%v}}`, id, name, name == "a")
+			return
+		}
 		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "refuse") {
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -82,6 +90,7 @@ func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 	}
 	fb := &http.Server{Handler: mux}
 	go fb.Serve(ln)
+	os.WriteFile(filepath.Join(dir, "twofactor.json"), []byte("{}"), 0o600)
 	a, err := newApp(o)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +215,7 @@ func TestPasswordGuessing(t *testing.T) {
 	for range userTries - 1 {
 		login("a", "bad")
 	}
-	if login("a", "good") != 200 {
+	if login("a", "good") != 428 {
 		t.Fatal("blocked too early")
 	}
 	for range userTries {
@@ -214,7 +223,7 @@ func TestPasswordGuessing(t *testing.T) {
 			t.Fatal(c)
 		}
 	}
-	if login("a", "good") != 429 || login("b", "good") != 200 {
+	if login("a", "good") != 429 || login("b", "good") != 428 {
 		t.Error("the limit has to apply to the attacked account only")
 	}
 	for range userTries {
@@ -356,6 +365,14 @@ func TestDrives(t *testing.T) {
 	if again, err := openGate(root, config); err != nil || !slices.Equal(again.cur.Paths, []string{"/mnt/x"}) {
 		t.Error("not kept", err)
 	}
+	os.MkdirAll(filepath.Join(root, "home/anna/.ssh"), 0o755)
+	os.MkdirAll(filepath.Join(root, "home/anna/docs"), 0o755)
+	if s.choose([]string{"/home/anna/.ssh"}) == nil || s.choose([]string{"/home/anna/docs"}) != nil {
+		t.Error("home folders")
+	}
+	if list, err := s.folders("/home/anna"); err != nil || len(list) != 1 {
+		t.Error("the keys are listed", list, err)
+	}
 	srv, _ := startApp(t)
 	for _, p := range []string{"/_km/drives", "/_km/folders?path=/"} {
 		if c, _, _ := do(t, "GET", srv.URL+p, "", "X-Auth", "user"); c != 403 {
@@ -364,5 +381,164 @@ func TestDrives(t *testing.T) {
 	}
 	if c, _, _ := do(t, "PUT", srv.URL+"/_km/drives", `{"paths":[]}`, "X-Auth", "user"); c != 403 {
 		t.Error(c)
+	}
+}
+
+func testToken(id int, name string) string {
+	c := fmt.Sprintf(`{"user":{"id":%d,"username":%q},"iat":%d}`, id, name, time.Now().Unix())
+	return "e30." + base64.RawURLEncoding.EncodeToString([]byte(c)) + ".x"
+}
+
+func TestTOTP(t *testing.T) { // the examples of RFC 6238, shortened to 6 digits
+	secret := []byte("12345678901234567890")
+	for at, want := range map[int64]string{59: "287082", 1111111109: "081804", 20000000000: "353130"} {
+		if got := totp(secret, at/30); got != want {
+			t.Error(at, got)
+		}
+		now := time.Unix(at, 0)
+		if matchStep(secret, want, now.Add(30*time.Second), 0) != at/30 || matchStep(secret, want, now.Add(90*time.Second), 0) != 0 ||
+			matchStep(secret, want, now, at/30) != 0 {
+			t.Error("window", at)
+		}
+	}
+}
+
+func TestTwoStepSignIn(t *testing.T) {
+	s, _ := startApp(t)
+	call := func(method, path, body, token string) (int, map[string]any) {
+		c, b, _ := do(t, method, s.URL+path, body, "X-Auth", token)
+		m := map[string]any{}
+		json.Unmarshal([]byte(b), &m)
+		m["raw"] = b
+		return c, m
+	}
+	login := func(name string) (int, map[string]any) {
+		return call("POST", "/api/login", `{"username":"`+name+`","password":"good"}`, "")
+	}
+	finish := func(ticket, code any) (int, map[string]any) {
+		return call("POST", "/_km/2fa", fmt.Sprintf(`{"ticket":%q,"code":%q}`, ticket, code), "")
+	}
+	appCode := func(m map[string]any, shift int64) string {
+		secret, _ := b32.DecodeString(m["secret"].(string))
+		return totp(secret, time.Now().Unix()/30+shift)
+	}
+	for _, method := range []string{"GET", "PUT", "PATCH"} {
+		if c, _ := call(method, "/api/login", `{"username":"b","password":"good"}`, ""); c != 405 {
+			t.Error(method, c)
+		}
+	}
+	for _, p := range []string{"/api//login", "/api/login/", "/api/x/../login"} {
+		if c, m := call("POST", p, `{"username":"b","password":"good"}`, ""); strings.Contains(m["raw"].(string), "e30.") {
+			t.Error("around the second step:", p, c)
+		}
+	}
+
+	// setup
+	c, m := login("b")
+	if c != 428 || m["step"] != "setup" || strings.Contains(m["raw"].(string), "e30.") || !strings.HasPrefix(m["qr"].(string), "data:image/png") {
+		t.Fatal(c, m)
+	}
+	if c, _ := finish(m["ticket"], "000000x"); c != 403 {
+		t.Error("wrong code", c)
+	}
+	code := appCode(m, 0)
+	c, done := finish(m["ticket"], code)
+	if c != 200 || len(done["recovery"].([]any)) != 10 || done["token"] == nil {
+		t.Fatal(c, done)
+	}
+	if c, _ := finish(m["ticket"], code); c != 410 {
+		t.Error("the ticket works twice", c)
+	}
+	token := done["token"].(string)
+
+	// sign-in
+	c, l := login("b")
+	if c != 428 || l["step"] != "code" || l["secret"] != nil {
+		t.Fatal(c, l)
+	}
+	if c, _ := finish(l["ticket"], code); c != 403 {
+		t.Error("a code works twice", c)
+	}
+	if c, _ := finish(l["ticket"], appCode(m, 1)); c != 200 {
+		t.Error(c)
+	}
+	rec := done["recovery"].([]any)[0].(string)
+	_, l = login("b")
+	if c, _ := finish(l["ticket"], strings.ToUpper(rec)); c != 200 {
+		t.Error("recovery", c)
+	}
+	_, l = login("b")
+	if c, _ := finish(l["ticket"], rec); c != 403 {
+		t.Error("a recovery code works twice", c)
+	}
+	for range ticketTries {
+		finish(l["ticket"], "1")
+	}
+	if c, _ := finish(l["ticket"], done["recovery"].([]any)[1]); c != 410 {
+		t.Error("unlimited attempts", c)
+	}
+
+	// settings
+	if c, m := call("GET", "/_km/2fa", "", token); c != 200 || m["on"] != true || m["required"] != true || m["recovery"] != 9.0 || m["users"] != nil {
+		t.Error(c, m)
+	}
+	if c, _ := call("GET", "/_km/2fa", "", ""); c != 401 {
+		t.Error(c)
+	}
+	admin := testToken(1, "a")
+	if c, _ := call("PUT", "/_km/2fa/required", `{"id":2,"required":false,"password":"good"}`, token); c != 403 {
+		t.Error("a user can release themselves", c)
+	}
+	if c, _ := call("POST", "/_km/2fa/reset", `{"id":1,"password":"good"}`, token); c != 403 {
+		t.Error("a user can reset others", c)
+	}
+	if c, _ := call("POST", "/_km/2fa/reset", `{"id":2,"password":"good","code":"1"}`, token); c != 403 {
+		t.Error("reset without a code", c)
+	}
+	if c, _ := call("PUT", "/_km/2fa/required", `{"id":3,"required":false,"password":"bad"}`, admin); c != 403 {
+		t.Error("without the password", c)
+	}
+	if c, _ := call("PUT", "/_km/2fa/required", `{"id":3,"required":false,"password":"good"}`, admin); c != 200 {
+		t.Error(c)
+	}
+	c, m = login("c")
+	if c != 200 || !strings.HasPrefix(m["raw"].(string), "e30.") {
+		t.Error("optional", c, m)
+	}
+	free := m["raw"].(string)
+	if c, m := call("POST", "/_km/2fa/start", `{"password":"good"}`, free); c != 428 || m["step"] != "setup" {
+		t.Error("voluntary", c, m)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	call("PUT", "/_km/2fa/required", `{"id":3,"required":true,"password":"good"}`, admin)
+	if c, _ := call("GET", "/_km/2fa", "", free); c != 401 {
+		t.Error("the session goes on without the required step", c)
+	}
+	if c, _ := call("POST", "/_km/2fa/reset", `{"id":2,"password":"good"}`, admin); c != 200 {
+		t.Error("reset", c)
+	}
+	if _, m := login("b"); m["step"] != "setup" {
+		t.Error("not reset", m)
+	}
+}
+
+func TestUpgradeEndsSessions(t *testing.T) {
+	dir := t.TempDir()
+	for i, want := range []bool{true, false} { // only the first start with two-step sign-in
+		os.Remove(filepath.Join(dir, "sessions.json"))
+		ended, _ := openEnded(dir)
+		if _, err := openFactors(dir, ended); err != nil || (ended.before[everyone] > 0) != want {
+			t.Error(i, err, ended.before)
+		}
+	}
+	f := &factorStore{file: filepath.Join(dir, "twofactor.json")}
+	if _, err := f.enroll(5, "e", "AAAA", 1); err != nil {
+		t.Error(err)
+	}
+	if _, err := f.enroll(5, "e", "BBBB", 1); err == nil {
+		t.Error("the setup was overwritten")
+	}
+	if f.resetName("x") == nil || f.resetName("e") != nil {
+		t.Error("command line reset")
 	}
 }
