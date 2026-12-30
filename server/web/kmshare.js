@@ -391,8 +391,9 @@
   };
 
   const km = async (method, path, data) => {
-    const res = await fetch("/_km/" + path, { method, body: data && JSON.stringify(data), headers: { "X-Auth": localStorage.getItem("jwt") || "" } });
-    if (res.status === 401) location.assign("/login");
+    const signIn = method === "POST" && path === "2fa"; // here the stored token may be an old, ended one
+    const res = await fetch("/_km/" + path, { method, body: data && JSON.stringify(data), headers: signIn ? {} : { "X-Auth": localStorage.getItem("jwt") || "" } });
+    if (res.status === 401 && !signIn) location.assign("/login");
     const text = await res.text();
     let out = {};
     try { out = JSON.parse(text); } catch { /* File Browser answers with plain text */ }

@@ -142,7 +142,9 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// File Browser cleans the paths itself and file names may contain anything (for example "//"),
 	// so everything that is not ours bypasses the redirects of ServeMux.
 	p := r.URL.Path
-	if p != "/api/login" && !strings.HasPrefix(p, "/api/public/") && a.ended.refuses(r) {
+	// (the sign-in itself has to work in a browser that still sends the token of an ended session)
+	signIn := p == "/api/login" || p == "/_km/2fa" && r.Method == http.MethodPost
+	if !signIn && !strings.HasPrefix(p, "/api/public/") && a.ended.refuses(r) {
 		if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/_km/") && r.Header.Get("X-Auth") != "" {
 			http.Error(w, "The password has changed, sign in again", http.StatusUnauthorized)
 			return

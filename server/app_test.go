@@ -454,7 +454,9 @@ func TestTwoStepSignIn(t *testing.T) {
 		t.Error("wrong code", c)
 	}
 	code := appCode(m, 0)
-	c, done := finish(m["ticket"], code)
+	// the browser may still send the token of a session that has ended
+	c, done := call("POST", "/_km/2fa", fmt.Sprintf(`{"ticket":%q,"code":%q}`, m["ticket"], code),
+		"e30."+base64.RawURLEncoding.EncodeToString([]byte(`{"user":{"id":2},"iat":1}`))+".x")
 	if c != 200 || len(done["recovery"].([]any)) != 10 || done["token"] == nil {
 		t.Fatal(c, done)
 	}

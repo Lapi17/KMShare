@@ -57,3 +57,10 @@ def login(page, url, user, pw):
         page.fill(".km-otp", RECOVERY[user].pop())
         page.click("#km-panel button[type=submit]")
     page.wait_for_selector("#listing")
+
+
+def code_login(page, url, user, pw):
+    """Like login(), but with the code of the app, in a browser that may still hold an ended session."""
+    login(page, url, user, pw)
+    page.reload()
+    page.wait_for_selector("#listing")

@@ -286,6 +286,33 @@ with sync_playwright() as p:
     mob.wait_for_timeout(300)
     mob.screenshot(path=SHOTS + "/9-mobile-users.png")
 
+    # two-step sign-in in a browser that is signed in when it becomes required: its old token must not get in the way
+    api("POST", "/api/users", t, json.dumps({"what": "user", "which": [], "current_password": PW, "data": {
+        **json.loads(api("GET", "/api/settings", t)[1])["defaults"], "username": "dora", "password": "DoraJelszo1234", "scope": "/", "rules": [], "commands": []}}))
+    dora = b.new_context(locale="hu-HU").new_page()
+    login(dora, "dora", "DoraJelszo1234")
+    time.sleep(1.1)
+    did = [u["id"] for u in json.loads(api("GET", "/api/users", t)[1]) if u["username"] == "dora"][0]
+    ok("required", api("PUT", "/_km/2fa/required", t, json.dumps({"id": did, "required": True, "password": PW}))[0] == 200)
+    dora.goto(URL + "/files/")
+    dora.wait_for_selector("#login")
+    twostep.code_login(dora, URL, "dora", "DoraJelszo1234")
+    ok("setup with an ended session in the browser", True)
+    time.sleep(1.1)
+    dora.click("#km-factor")  # new phone: ends the session again
+    dora.locator("#km-panel input[type=password]").fill("DoraJelszo1234")
+    dora.fill(".km-otp", twostep.RECOVERY["dora"].pop())
+    dora.get_by_text("Beállítás újra", exact=False).click()
+    dora.wait_for_selector("#login")
+    twostep.code_login(dora, URL, "dora", "DoraJelszo1234")
+    time.sleep(1.1)
+    api("PUT", f"/api/users/{did}", t, json.dumps({"what": "user", "which": ["password"], "current_password": PW, "data": {"id": did, "password": "DoraJelszo5678"}}))
+    dora.goto(URL + "/files/")
+    dora.wait_for_selector("#login")
+    twostep.code_login(dora, URL, "dora", "DoraJelszo5678")
+    ok("code with an ended session in the browser", True)
+    api("DELETE", f"/api/users/{did}", t, json.dumps({"current_password": PW}))
+
     # two-step sign-in: the administrator decides for whom it is required
     raw = lambda: api("POST", "/api/login?step=1", body=json.dumps({"username": "anna", "password": "AnnaJelszo5678"}))
     ok("not required for a new user", raw()[0] == 200)
