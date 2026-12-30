@@ -18,7 +18,7 @@ def totp(secret):
 
 def token(api, user, pw):
     """Signs in through the API; sets the second step up at the first time."""
-    status, text = api("POST", "/api/login", body=json.dumps({"username": user, "password": pw}))
+    status, text = api("POST", "/api/login?step=1", body=json.dumps({"username": user, "password": pw}))
     if status != 428:
         return text
     step = json.loads(text)
@@ -30,24 +30,30 @@ def token(api, user, pw):
     return out.get("token", "")
 
 
-def login(page, url, user, pw, shot=None):
+def setup(page, user, shot=None):
+    """Goes through the setup that is on the screen."""
+    page.wait_for_selector(".km-key")
+    if shot:
+        page.wait_for_timeout(300)
+        page.screenshot(path=shot)
+    page.fill(".km-otp", "000000")
+    page.click("#km-panel button[type=submit]")
+    page.locator(".km-msg.km-bad").wait_for()
+    page.fill(".km-otp", totp(page.inner_text(".km-key")))
+    page.click("#km-panel button[type=submit]")
+    RECOVERY[user] = page.inner_text(".km-codes").split()
+    page.locator("#km-panel .km-main").click()
+
+
+def login(page, url, user, pw):
     page.goto(url + "/login")
     page.fill("#login input[type=text]", user)
     page.fill("#login input[type=password]", pw)
     page.click("#login input[type=submit]")
-    page.wait_for_selector(".km-otp")
+    page.wait_for_selector(".km-otp, #listing")
     if page.locator(".km-key").count():
-        if shot:
-            page.wait_for_timeout(300)
-            page.screenshot(path=shot)
-        page.fill(".km-otp", "000000")
-        page.click("#km-panel button[type=submit]")
-        page.locator(".km-msg.km-bad").wait_for()
-        page.fill(".km-otp", totp(page.inner_text(".km-key")))
-        page.click("#km-panel button[type=submit]")
-        RECOVERY[user] = page.inner_text(".km-codes").split()
-        page.locator("#km-panel .km-main").click()
-    else:
+        setup(page, user)
+    elif page.locator(".km-otp").count():
         page.fill(".km-otp", RECOVERY[user].pop())
         page.click("#km-panel button[type=submit]")
     page.wait_for_selector("#listing")

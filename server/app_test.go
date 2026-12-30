@@ -90,7 +90,6 @@ func startApp(t *testing.T) (*httptest.Server, map[string]json.RawMessage) {
 	}
 	fb := &http.Server{Handler: mux}
 	go fb.Serve(ln)
-	os.WriteFile(filepath.Join(dir, "twofactor.json"), []byte("{}"), 0o600)
 	a, err := newApp(o)
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +214,7 @@ func TestPasswordGuessing(t *testing.T) {
 	for range userTries - 1 {
 		login("a", "bad")
 	}
-	if login("a", "good") != 428 {
+	if login("a", "good") != 200 {
 		t.Fatal("blocked too early")
 	}
 	for range userTries {
@@ -223,7 +222,7 @@ func TestPasswordGuessing(t *testing.T) {
 			t.Fatal(c)
 		}
 	}
-	if login("a", "good") != 429 || login("b", "good") != 428 {
+	if login("a", "good") != 429 || login("b", "good") != 200 {
 		t.Error("the limit has to apply to the attacked account only")
 	}
 	for range userTries {
@@ -413,7 +412,7 @@ func TestTwoStepSignIn(t *testing.T) {
 		return c, m
 	}
 	login := func(name string) (int, map[string]any) {
-		return call("POST", "/api/login", `{"username":"`+name+`","password":"good"}`, "")
+		return call("POST", "/api/login?step=1", `{"username":"`+name+`","password":"good"}`, "")
 	}
 	finish := func(ticket, code any) (int, map[string]any) {
 		return call("POST", "/_km/2fa", fmt.Sprintf(`{"ticket":%q,"code":%q}`, ticket, code), "")
@@ -433,7 +432,20 @@ func TestTwoStepSignIn(t *testing.T) {
 		}
 	}
 
+	// nobody needs it until an administrator says so
+	admin := testToken(1, "a")
+	if c, _ := login("b"); c != 200 {
+		t.Error("required without a reason", c)
+	}
+	if c, _ := call("PUT", "/_km/2fa/required", `{"id":2,"required":true,"password":"good"}`, admin); c != 200 {
+		t.Fatal(c)
+	}
+
 	// setup
+	time.Sleep(1100 * time.Millisecond) // the requirement has ended the sessions of this second
+	if c, m := call("POST", "/api/login", `{"username":"b","password":"good"}`, ""); c != 428 || !strings.Contains(m["raw"].(string), "Ctrl+F5") {
+		t.Error("old page", c, m)
+	}
 	c, m := login("b")
 	if c != 428 || m["step"] != "setup" || strings.Contains(m["raw"].(string), "e30.") || !strings.HasPrefix(m["qr"].(string), "data:image/png") {
 		t.Fatal(c, m)
@@ -485,7 +497,6 @@ func TestTwoStepSignIn(t *testing.T) {
 	if c, _ := call("GET", "/_km/2fa", "", ""); c != 401 {
 		t.Error(c)
 	}
-	admin := testToken(1, "a")
 	if c, _ := call("PUT", "/_km/2fa/required", `{"id":2,"required":false,"password":"good"}`, token); c != 403 {
 		t.Error("a user can release themselves", c)
 	}
@@ -495,11 +506,8 @@ func TestTwoStepSignIn(t *testing.T) {
 	if c, _ := call("POST", "/_km/2fa/reset", `{"id":2,"password":"good","code":"1"}`, token); c != 403 {
 		t.Error("reset without a code", c)
 	}
-	if c, _ := call("PUT", "/_km/2fa/required", `{"id":3,"required":false,"password":"bad"}`, admin); c != 403 {
+	if c, _ := call("PUT", "/_km/2fa/required", `{"id":3,"required":true,"password":"bad"}`, admin); c != 403 {
 		t.Error("without the password", c)
-	}
-	if c, _ := call("PUT", "/_km/2fa/required", `{"id":3,"required":false,"password":"good"}`, admin); c != 200 {
-		t.Error(c)
 	}
 	c, m = login("c")
 	if c != 200 || !strings.HasPrefix(m["raw"].(string), "e30.") {
@@ -522,14 +530,14 @@ func TestTwoStepSignIn(t *testing.T) {
 	}
 }
 
-func TestUpgradeEndsSessions(t *testing.T) {
+func TestFactorStore(t *testing.T) {
 	dir := t.TempDir()
-	for i, want := range []bool{true, false} { // only the first start with two-step sign-in
-		os.Remove(filepath.Join(dir, "sessions.json"))
-		ended, _ := openEnded(dir)
-		if _, err := openFactors(dir, ended); err != nil || (ended.before[everyone] > 0) != want {
-			t.Error(i, err, ended.before)
-		}
+	// the file of 1.3.0, where everybody needed it unless listed: nobody is locked out by it any more
+	os.WriteFile(filepath.Join(dir, "twofactor.json"), []byte(`{"users":{},"optional":{"2":true}}`), 0o600)
+	if s, err := openFactors(dir); err != nil {
+		t.Error(err)
+	} else if d, err := s.read(); err != nil || len(d.Required) != 0 {
+		t.Error(d, err)
 	}
 	f := &factorStore{file: filepath.Join(dir, "twofactor.json")}
 	if _, err := f.enroll(5, "e", "AAAA", 1); err != nil {

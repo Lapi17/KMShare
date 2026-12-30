@@ -11,8 +11,8 @@ personalization and security fixes. The interface is available in English and Hu
 - **Sharing** - links with an optional password and expiry, QR code
 - **Users** - the first user is the administrator, who adds the others and decides what each of them may do
   (read, upload, edit, rename, delete, share) and where (**all folders** or **only the selected ones**)
-- **Two-step sign-in** - codes of an authenticator app besides the password, computed on your own server; required for everybody
-  unless the administrator makes an exception for a user
+- **Two-step sign-in** - codes of an authenticator app besides the password, computed on your own server; anybody can turn it on,
+  and the administrator can require it user by user
 - **Personalize** - theme, accent color, background, rounding, text size, spacing and font, for yourself or for everyone;
   the administrator can also set the name, logo, wallpaper and custom CSS
 - **Sign-in page** - its own logo, title, welcome text, color, theme, background image, position and box style, with a preview
@@ -79,7 +79,7 @@ and would show a new file of the same name (delete unused links in Settings > Sh
 Good to know:
 
 - Two-step sign-in is TOTP (RFC 6238): the clock of the server has to be right. The keys are in `config/twofactor.json`, so protect the backups of
-  `config`. Share links do not need it; give them a password if necessary. Upgrading from before 1.3 signs everybody out once.
+  `config`. Share links do not need it; give them a password if necessary.
 - KMShare itself speaks HTTP. At home or over a VPN that is fine; on the internet use an HTTPS reverse proxy (and `KMSHARE_TRUST_PROXY=true`).
 - Leave "Allow users to signup" off, or set a default folder first: new users would see everything.
 - The global rules in the settings are overridden inside the folders selected for a user.

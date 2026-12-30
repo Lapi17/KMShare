@@ -68,7 +68,7 @@ type factor struct {
 
 type factorData struct {
 	Users    map[uint]factor `json:"users"`
-	Optional map[uint]bool   `json:"optional"` // who may sign in without it; for everybody else it is required
+	Required map[uint]bool   `json:"required"` // who cannot sign in without it, by the decision of an administrator
 }
 
 // factorStore reads the file every time, so a reset from the command line works on the running server too.
@@ -88,8 +88,8 @@ func (s *factorStore) read() (factorData, error) {
 	if d.Users == nil {
 		d.Users = map[uint]factor{}
 	}
-	if d.Optional == nil {
-		d.Optional = map[uint]bool{}
+	if d.Required == nil {
+		d.Required = map[uint]bool{}
 	}
 	return d, err
 }
@@ -111,18 +111,9 @@ func (s *factorStore) change(f func(*factorData) error) error {
 	return writeFile(s.file, data)
 }
 
-func openFactors(config string, ended *endedSessions) (*factorStore, error) {
+func openFactors(config string) (*factorStore, error) {
 	s := &factorStore{file: filepath.Join(config, "twofactor.json")}
-	_, err := os.Stat(s.file)
-	if errors.Is(err, os.ErrNotExist) { // sessions from before this feature have passed no second step
-		if err := ended.end(everyone); err != nil {
-			return nil, err
-		}
-		return s, s.change(func(*factorData) error { return nil })
-	}
-	if err == nil {
-		_, err = s.read()
-	}
+	_, err := s.read()
 	return s, err
 }
 
@@ -318,10 +309,17 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "two-step sign-in is not available")
 		return
 	}
-	switch _, has := d.Users[id]; {
+	_, has := d.Users[id]
+	if (has || d.Required[id]) && r.URL.Query().Get("step") == "" {
+		// a page from before an update that is still open, it would show the raw answer as an error
+		http.Error(w, "Régi oldal van nyitva: frissítsd (Ctrl+F5), és lépj be újra. / This page is out of date: reload it (Ctrl+F5) and sign in again.",
+			http.StatusPreconditionRequired)
+		return
+	}
+	switch {
 	case has:
 		a.second(w, map[string]any{"step": "code", "ticket": a.tickets.add(&ticket{token: token, id: id, name: name})})
-	case d.Optional[id]:
+	case !d.Required[id]:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		io.WriteString(w, token)
@@ -465,13 +463,13 @@ func (a *app) person(ctx context.Context, token string, id uint) (person, error)
 func (a *app) getFactor(w http.ResponseWriter, _ *http.Request, me person) {
 	d, err := a.factors.read()
 	f, on := d.Users[me.ID]
-	out := map[string]any{"on": on, "required": !d.Optional[me.ID], "recovery": len(f.Recovery)}
+	out := map[string]any{"on": on, "required": d.Required[me.ID], "recovery": len(f.Recovery)}
 	if me.Perm.Admin {
 		users := map[uint]bool{}
 		for id := range d.Users {
 			users[id] = true
 		}
-		out["users"], out["optional"] = users, d.Optional
+		out["users"], out["needed"] = users, d.Required
 	}
 	answer(w, out, err)
 }
@@ -541,11 +539,11 @@ func (a *app) requireFactor(w http.ResponseWriter, r *http.Request, me person) {
 	}
 	missing := false
 	err := a.factors.change(func(d *factorData) error {
-		missing = in.Required && d.Optional[in.ID] && d.Users[in.ID].Secret == ""
+		missing = in.Required && !d.Required[in.ID] && d.Users[in.ID].Secret == ""
 		if in.Required {
-			delete(d.Optional, in.ID)
+			d.Required[in.ID] = true
 		} else {
-			d.Optional[in.ID] = true
+			delete(d.Required, in.ID)
 		}
 		return nil
 	})

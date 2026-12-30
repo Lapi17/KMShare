@@ -57,7 +57,7 @@ func newApp(o options) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	factors, err := openFactors(o.config, ended)
+	factors, err := openFactors(o.config)
 	if err != nil {
 		return nil, err
 	}

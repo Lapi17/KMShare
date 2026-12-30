@@ -37,8 +37,8 @@ def token(user, pw):
     return twostep.token(api, user, pw)
 
 
-def login(page, user, pw, shot=None):
-    twostep.login(page, URL, user, pw, shot)
+def login(page, user, pw):
+    twostep.login(page, URL, user, pw)
 
 
 with sync_playwright() as p:
@@ -54,7 +54,15 @@ with sync_playwright() as p:
     page.wait_for_selector("#login")
     ok("title", page.title() == "KMShare" or "KMShare" in page.title(), page.title())
     shot("1-login")
-    login(page, "admin", PW, SHOTS + "/13-twostep.png")
+    login(page, "admin", PW)
+    ok("not required by default", page.locator(".km-otp").count() == 0)
+    page.click("#km-factor")
+    page.get_by_text("Ki van kapcsolva.").wait_for()
+    page.fill("#km-panel input[type=password]", PW)
+    page.get_by_text("Bekapcsolás", exact=True).click()
+    twostep.setup(page, "admin", SHOTS + "/13-twostep.png")
+    page.get_by_text("Be van kapcsolva.").wait_for()
+    page.keyboard.press("Escape")
     page.wait_for_selector("#km-open")
     ok("sidebar buttons", page.locator("#km-nav button").count() == 5)
     shot("2-files")
@@ -279,10 +287,10 @@ with sync_playwright() as p:
     mob.screenshot(path=SHOTS + "/9-mobile-users.png")
 
     # two-step sign-in: the administrator decides for whom it is required
-    raw = lambda: api("POST", "/api/login", body=json.dumps({"username": "anna", "password": "AnnaJelszo5678"}))
-    ok("password alone is not enough", raw()[0] == 428 and "eyJ" not in raw()[1])
+    raw = lambda: api("POST", "/api/login?step=1", body=json.dumps({"username": "anna", "password": "AnnaJelszo5678"}))
+    ok("not required for a new user", raw()[0] == 200)
     ok("nor with another method", api("PUT", "/api/login", body=json.dumps({"username": "admin", "password": PW}))[0] == 405)
-    for box, button, expect in ((False, "Mentés", "code"), (False, "Visszaállítás (elveszett telefon)", None), (True, "Mentés", "setup")):
+    for box, button, expect in ((True, "Mentés", "setup"), (True, "Visszaállítás (elveszett telefon)", "setup"), (False, "Mentés", None)):
         page.goto(URL + "/files/")
         page.click("#km-users")
         page.locator(".km-user", has_text="anna").click()
@@ -291,6 +299,9 @@ with sync_playwright() as p:
         form.get_by_text(button, exact=True).click()
         page.locator(".km-user", has_text="anna").wait_for()
         r = raw()
+        if box and button == "Mentés":
+            twostep.token(api, "anna", "AnnaJelszo5678")
+            ok("asks for the code after the setup", json.loads(raw()[1])["step"] == "code" and "eyJ" not in raw()[1])
         ok(f"required={box}, {button}: {expect}", r[0] == 200 if expect is None else json.loads(r[1])["step"] == expect, r)
     page.screenshot(path=SHOTS + "/14-users.png")
     page.keyboard.press("Escape")

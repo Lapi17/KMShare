@@ -451,8 +451,9 @@
   // here, and the form gets its answer after that.
   const plainFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
-    const res = await plainFetch(input, init);
-    if (res.status !== 428 || !String(input?.url || input).endsWith("/api/login")) return res;
+    if (typeof input !== "string" || !input.endsWith("/api/login")) return plainFetch(input, init);
+    const res = await plainFetch(input + "?step=1", init); // tells the server that this page knows the second step
+    if (res.status !== 428) return res;
     const data = await res.json();
     return new Promise((resolve) => {
       const body = el("div", { class: "km-body" }), msg = el("div", { class: "km-msg", role: "status" });
@@ -606,7 +607,7 @@
           const what = u.perm.admin ? t("Administrator") : PRESETS.find(([, p]) => PERMS.every(([k]) => u.perm[k] === p.includes(k)))?.[0];
           const text = [u.perm.admin ? what : what ? t(what) : PERMS.filter(([k]) => u.perm[k]).map(([, l]) => t(l)).join(", ") || t("Folder names only"),
             folders === null ? t("All folders") : (folders || [u.scope]).join(", "),
-            t("Two-step sign-in") + ": " + t(second.users[u.id] ? "on" : second.optional[u.id] ? "off" : "not set up yet")].join(" · ");
+            t("Two-step sign-in") + ": " + t(second.users[u.id] ? "on" : second.needed[u.id] ? "not set up yet" : "off")].join(" · ");
           return el("button", { type: "button", class: "km-user", title: t("Edit"), onclick: () => editUser(u, settings, names, second) },
             icon(u.perm.admin ? "admin_panel_settings" : "person"),
             el("span", {}, el("b", {}, u.username + (u.id === user()?.id ? " " + t("(you)") : "")), el("small", {}, text)), icon("chevron_right"));
@@ -616,7 +617,7 @@
   };
 
   const editUser = (old, settings, names, second) => {
-    const wasRequired = !old || !second.optional[old.id];
+    const wasRequired = !!old && !!second.needed[old.id];
     let required = wasRequired;
     const body = panel.querySelector(".km-body");
     const self = old?.id === user()?.id;
@@ -691,7 +692,7 @@
         const pwd = mine.value;
         if (old && required !== wasRequired) await km("PUT", "2fa/required", { id: old.id, required, password: pwd });
         await fb(old ? "PUT" : "POST", old ? "users/" + old.id : "users", { what: "user", which: old ? ["all"] : [], current_password: mine.value, data });
-        if (!old && !required) {
+        if (!old && required) {
           const made = (await fb("GET", "users")).find((u) => u.username === username);
           await km("PUT", "2fa/required", { id: made.id, required, password: pwd });
         }
